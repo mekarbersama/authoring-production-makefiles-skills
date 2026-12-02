@@ -1,24 +1,29 @@
 ---
 name: authoring-production-makefiles
-description: Use when creating, adapting, or using a Makefile to build production container images, deploy a release, inspect services, or manage rollback and cleanup.
+description: Use when creating, adapting, or using a Makefile to build production container images, install or uninstall releases, or inspect services.
 ---
 
 # Production deployment Makefiles
 
 Trace a release before writing recipes. Inspect image stages, ignore rules, package scripts, CI publishing steps, service definitions, and operator commands. Identify the release source, runtime services, readiness signal, and persistent paths. Reuse existing commands and naming.
 
+Keep the production Makefile and version-controlled deployment support files in `deployment/`. Resolve support files relative to the Makefile and use the application root as the build context. From the repository root, invoke targets with `make -f deployment/Makefile.production install`.
+
+## Common lifecycle targets
+
 | Target | Operator contract |
 | --- | --- |
-| build | Build the required runtime images under one release identifier. Share prerequisites when build tools or generated artifacts overlap. Fail early on missing inputs and explain how to obtain them. |
-| deploy | For host-built releases, depend on the production build. For published images, resolve and pull the selected release. Activate those exact images and run a bounded readiness check. Surface failure and point to service status and logs. |
-| status | Report the running image identity and service state. |
-| logs | Show deployment logs through the service manager. |
-| rollback | When supported, reactivate a retained release and repeat the deploy readiness check. Verify compatibility with the current database schema. Handle database rollback separately. |
+| install | Prepare the selected release and install its runtime definitions. State whether this starts services, what successful installation verifies, and how to check readiness after startup. |
+| uninstall | Document the required service state and verify it before removing deployment-owned artifacts. Report the configuration and persistent data retained. |
+
+## Project-specific operations
+
+Use the project's actual build, startup, status, log, and rollback commands. Explain what each build produces and how install selects or builds the runtime images. If the application provides a database migration target such as `migrate`, document it separately and preserve production confirmation. Distinguish reversing a database migration from restoring a retained application release. Check schema compatibility before restoring a release.
 
 Declare action targets phony. Express ordering with prerequisite edges that also work under parallel Make. Let errors propagate. Check tools, deployment context, readable configuration, and release selection before activation. Allowlist build inputs and supply runtime secrets through the deployment platform. Trace required assets through ignore rules and final-stage copies.
 
-Add install when host provisioning has a distinct completion condition. Explain whether it starts services. Preserve persistent state across deploys. Derive writable mount ownership from the runtime identity, accounting for user namespace mapping. Keep migrations separately invocable and preserve production confirmation. If uninstall is needed, check that services have stopped, remove deployment-owned artifacts, and report retained configuration and data.
+Preserve persistent state across installations. Derive writable mount ownership from the runtime identity, accounting for user namespace mapping where applicable.
 
 ## Operator verification
 
-From a fresh checkout, identify the Makefile, target environment, release selector, and required configuration. Inspect recipes and use `make -f FILE -n deploy` to check order. In a disposable environment run build, deploy, and status with the project's release selector. Exercise a representative request. Repeat deployment and check that a persistent test record survives. Deploy a second release before testing rollback, then verify the first release serves again. For registry delivery, compare the running image digest with the selected registry digest. Report the checks actually performed.
+Inspect the recipes and required configuration before using `make -f deployment/Makefile.production -n install` to review ordering. In a disposable environment, run install and verify its documented result. Start services if needed, check the running release identity, and exercise a representative request with a bounded readiness check. Repeat installation and confirm a persistent test record survives. If release rollback is supported, install a second release and verify that restoring the first works. Exercise uninstall in its required service state and confirm the documented artifacts were removed and retained data survives. Report the checks actually performed.
