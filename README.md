@@ -1,12 +1,20 @@
 # Authoring Production Makefiles
 
-This repository contains an agent skill for writing, adapting, and using Makefiles that build production container images and deploy releases.
+This skill helps a coding agent create, review and operate a dedicated `<app>-make` deployment repository. Its root Makefile builds commit-tagged images from application source and registers releases with rootless Podman and systemd user Quadlet.
 
 ## Usage
 
-Point your coding agent to the [skill instructions](authoring-production-makefiles/SKILL.md) when you ask it to create, review, or use a deployment Makefile. Give it the path to the project and identify the target environment and release selector if you know them.
+Give your agent the application repository, the deployment repository if one exists, and the release branch. For a first install, follow the deployment repository’s README to prepare the host and runtime env file. For an application named `parcel` with database migrations, run these commands as the deployment user.
 
-Run `make -f Makefile.production install` from the repository root. The production Makefile lives there, with version-controlled support files under `deployment/`. See the skill for uninstall, readiness checks, and project-specific operations.
+```sh
+cd parcel-make
+make install
+make migrate
+make start
+make status
+```
+
+`make install` registers the release and leaves the service stopped. For applications with migrations, confirm the migration before starting. After startup, check the application’s readiness endpoint separately. The [skill instructions](authoring-production-makefiles/SKILL.md) cover configuration, readiness, rollback, source cleanup and removal.
 
 ## License
 
