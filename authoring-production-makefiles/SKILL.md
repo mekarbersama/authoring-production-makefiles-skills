@@ -37,6 +37,12 @@ Before using an existing checkout, verify its fixed path, Git root and directory
 4. Atomically replace the base, run `systemctl --user daemon-reload`, and verify `LoadState=loaded` and `SourcePath` equal to the installed base’s absolute path. If a legacy file appeared during seeding or reload, fail the attempt and preserve it. On success, report the service, path, selected image and stopped state.
 5. On failure or interruption, restore the previous base (remove the new base on first install). If restoration fails, retain the backup and report its path. Undo only defaults created by this attempt that still have their original identity **and** contents. Capture the directory entry before checking its identity and contents, so a rename during rollback cannot discard an operator’s replacement. Restore an edited or replaced file without overwriting a newer one. Preserve and report the recovery copy if restoration collides. After restoring the base and reconciling the drop-ins, reload the user manager so it sees the recovered files. If that reload fails, report the failure and give the retry command `systemctl --user daemon-reload`.
 
+### Upgrade an existing host
+
+Use the existing deployment account and its user configuration. Before the first upgrade, inspect the old base for site settings. Carry them into the adjacent drop-ins before install replaces the base. For example, copy the active port mapping to `20-publish-port.conf`, the env-file directive to `20-environment.conf`, and any `[Install]` boot policy to `10-boot.conf`. Merge with existing operator edits. If the host already uses a readable legacy `<app>.conf`, retain its settings there and reconcile overrides in that file so each intended port is published once.
+
+Run `make stop`, then `make install`. Inspect the installed files with `make config` and check the port, environment and boot directives against the prior settings. For an application with migrations, back up the database and run `make migrate`. After each step succeeds, run `make start` and check application readiness separately.
+
 ## Operate the installed release
 
 All of these operations run from `<app>-make` after `make clean`. Resolve the installed image from the owned base. For application commands, use that local image and its production runtime configuration.
