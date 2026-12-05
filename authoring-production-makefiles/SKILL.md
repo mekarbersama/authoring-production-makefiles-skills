@@ -78,7 +78,8 @@ native user `parcel.target` with their own Quadlets. A web service and
 worker built from one image still use a target. Build containers and
 temporary migration and admin containers do not count.
 
-The target pulls in the long-running services and timers. Use `PartOf=`
+Give the native target a `WantedBy=default.target` install rule. The target
+pulls in the long-running services and timers. Use `PartOf=`
 on long-running services and timers to propagate group stop and restart.
 A scheduler's timer triggers its one-shot service. Use
 `StopPropagatedFrom=<app>.target` on that service when group shutdown must
@@ -109,7 +110,7 @@ All of these operations run from `<app>-make` after `make clean`. Resolve the in
 | `make routes` (apps with route inspection) | Run the project’s route-listing command in a temporary container from the installed image. Support a running or stopped service. |
 | `make start` / `make stop` / `make restart` | Act on the application entry unit. Give a separate bounded readiness check using the project’s endpoint and expected response. |
 | `make daemon-reload` | Reload the deployment user’s systemd manager. |
-| `make enable` / `make disable` | Change startup policy while preserving current runtime state. Use user systemd enablement for a native target. For a generated service, manage a marked Quadlet `[Install]` drop-in and reload the manager. Preserve operator-authored files and report a startup conflict if another file still enables the unit. If reload fails, recover the previous managed policy and report `systemctl --user daemon-reload` for retry. |
+| `make enable` / `make disable` | Change startup policy while preserving current runtime state. For a native target, manage its `default.target` startup link and preserve other links. For a generated service, manage a marked Quadlet `[Install]` drop-in and reload the manager. Preserve operator-authored files and report a startup conflict if another file still enables the unit. If reload fails, recover the previous managed policy and report `systemctl --user daemon-reload` for retry. |
 | `make reset-failed` | Reset failure state and start-rate counters for the explicit owned unit list, including timer-triggered services. |
 | `make status` / `make logs` | Show status for the entry unit and its relevant members. Show their latest 100 user-journal entries and follow until interrupted. |
 | Rollback | Verify the older release supports the current schema. Run `make stop`, `make install COMMIT=<full-sha>`, then `make start` and the separate readiness check. The pin selects the highest completed generation of the older commit. The database keeps its current schema. |

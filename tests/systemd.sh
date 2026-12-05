@@ -17,6 +17,11 @@ entry=parcel.service
 mechanism=quadlet
 definition=$quadlet
 members=()
+native_unit=$fixture/native/parcel.target
+native_link=$fixture/native/default.target.wants/parcel.target
+operator_link=$fixture/native/department.target.wants/parcel.target
+mkdir -p -- "${native_link%/*}" "${operator_link%/*}"
+printf '[Install]\nWantedBy=default.target\n' > "$native_unit"
 touch "$fixture/unrelated.failed"
 
 systemctl() {
@@ -31,23 +36,28 @@ systemctl() {
             fi
             ;;
         --no-reload)
-            [[ $# == 3 && $3 == parcel.target ]] || return 64
-            case "$2" in
-                enable) touch "$fixture/target-enabled" ;;
-                disable) rm -f "$fixture/target-enabled" ;;
+            case "$*" in
+                '--no-reload enable parcel.target'|'--no-reload add-wants default.target parcel.target')
+                    ln -sfn ../parcel.target "$native_link"
+                    ;;
+                '--no-reload disable parcel.target')
+                    # systemctl disable removes operator-created links too.
+                    rm -f "$native_link" "$operator_link"
+                    ;;
                 *) return 64 ;;
             esac
             ;;
         is-enabled)
             [[ $2 == parcel.target ]] || return 64
-            if [[ -f $fixture/target-enabled ]]; then echo enabled; else echo disabled; return 1; fi
+            if [[ -L $native_link || -L $operator_link ]]; then echo enabled; else echo disabled; return 1; fi
             ;;
         show)
             [[ $2 == parcel.service || $2 == parcel.target ]] || return 64
             if [[ $2 == parcel.service && ( -f $boot || -f $quadlet.d/operator.conf ) ]] ||
-                [[ $2 == parcel.target && -f $fixture/target-enabled ]]; then
+                [[ $2 == parcel.target && -L $native_link ]]; then
                 echo default.target
             fi
+            if [[ $2 == parcel.target && -L $operator_link ]]; then echo department.target; fi
             ;;
         restart)
             [[ $# == 2 && $2 == "$entry" ]] || return 64
@@ -109,22 +119,36 @@ run reset-failed
 
 entry=parcel.target
 mechanism=native
-definition=''
+definition=$native_unit
 members=(parcel-web.service parcel-worker.service parcel-schedule.timer parcel-schedule.service)
 rm "$fixture/active"
 run enable
 run enable
-[[ -f $fixture/target-enabled && ! -f $fixture/active ]]
+[[ -L $native_link && ! -f $fixture/active ]]
 touch "$fixture/fail-reload"
 if run disable > "$fixture/output" 2>&1; then die 'Ignored native target reload failure'; fi
-[[ -f $fixture/target-enabled ]]
+[[ -L $native_link ]]
 grep -F 'systemctl --user daemon-reload' "$fixture/output"
 run restart
 [[ -f $fixture/active && -f $fixture/web-restarted && -f $fixture/worker-restarted && -f $fixture/timer-active ]]
 [[ ! -f $fixture/parcel-schedule.service.started ]]
 run disable
 run disable
-[[ ! -f $fixture/target-enabled && -f $fixture/active ]]
+[[ ! -L $native_link && -f $fixture/active ]]
+ln -s ../parcel.target "$operator_link"
+if run disable > "$fixture/output" 2>&1; then die 'Ignored operator native startup policy'; fi
+[[ -L $operator_link && ! -e $native_link && -f $fixture/active ]]
+grep -F 'department.target' "$fixture/output"
+touch "$fixture/fail-reload"
+if run disable > "$fixture/output" 2>&1; then die 'Ignored failed reload with operator policy'; fi
+[[ $(readlink "$operator_link") == ../parcel.target && ! -e $native_link ]]
+grep -F 'systemctl --user daemon-reload' "$fixture/output"
+run enable
+touch "$fixture/fail-reload"
+if run disable > "$fixture/output" 2>&1; then die 'Ignored failed reload with both boot links'; fi
+[[ $(readlink "$operator_link") == ../parcel.target && -L $native_link ]]
+if run disable > "$fixture/output" 2>&1; then die 'Ignored operator policy after dropping default enablement'; fi
+[[ -L $operator_link && ! -e $native_link ]]
 touch "$fixture/parcel-schedule.service.failed"
 run status
 run logs
