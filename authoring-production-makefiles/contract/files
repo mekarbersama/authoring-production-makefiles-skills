@@ -1,3 +1,4 @@
 checkout.sh
+conformance.sh
 generations.sh
-verify.sh
+systemd.sh
