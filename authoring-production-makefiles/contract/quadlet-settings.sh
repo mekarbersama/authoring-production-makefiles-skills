@@ -101,13 +101,10 @@ _contract_quadlet_dropins() {
     fi
 }
 
-_contract_quadlet_read() (
+_contract_quadlet_read_files() (
     set -o pipefail
-    local definition=$1 input
-    local -a dropins
-    _contract_quadlet_dropins "${definition##*/}" dropins || exit $?
-    local -a inputs=("$definition" "${dropins[@]}")
-    for input in "${inputs[@]}"; do
+    local input
+    for input; do
         if [[ ! -f $input || ! -r $input ]]; then
             printf 'Expected a readable Quadlet file at %s.\n' "$input" >&2
             exit 1
@@ -129,7 +126,15 @@ _contract_quadlet_read() (
             records[name] = records[name] name "\t" $0 "\n"
         }
         END { for (name in records) printf "%s", records[name] }
-    ' "${inputs[@]}" | LC_ALL=C sort -s -t $'\t' -k1,1
+    ' "$@" | LC_ALL=C sort -s -t $'\t' -k1,1
+)
+
+_contract_quadlet_read() (
+    set -o pipefail
+    local definition=$1
+    local -a dropins
+    _contract_quadlet_dropins "${definition##*/}" dropins || exit $?
+    _contract_quadlet_read_files "$definition" "${dropins[@]}"
 )
 
 # Snapshot the definition in this shell for validation and the reload check.
@@ -141,12 +146,18 @@ contract_quadlet_resolve() {
 
 # Return all surviving assignments in merge order, including duplicate scalars
 # so the consumer can impose stricter validation than the Quadlet generator.
+# Pass base as the fifth argument to read the definition on its own.
 contract_quadlet_values() {
-    local _cq_definition=$1 _cq_key=$3 _cq_prefix="[$2]$3"$'\t' _cq_line _cq_value
+    local _cq_definition=$1 _cq_key=$3 _cq_prefix="[$2]$3"$'\t' _cq_line _cq_value _cq_values
     local -n _cq_result=$4
     _cq_result=()
-    if [[ ! ${_contract_quadlet_settings[$_cq_definition]+loaded} ]]; then
-        contract_quadlet_resolve "$_cq_definition" || return
+    if [[ ${5:-} == base ]]; then
+        _cq_values=$(_contract_quadlet_read_files "$_cq_definition") || return
+    else
+        if [[ ! ${_contract_quadlet_settings[$_cq_definition]+loaded} ]]; then
+            contract_quadlet_resolve "$_cq_definition" || return
+        fi
+        _cq_values=${_contract_quadlet_settings[$_cq_definition]}
     fi
     while IFS= read -r _cq_line; do
         [[ $_cq_line == "$_cq_prefix"* ]] || continue
@@ -155,7 +166,7 @@ contract_quadlet_values() {
             _cq_value=${_cq_value:1:-1}
         fi
         _cq_result+=("$_cq_value")
-    done <<< "${_contract_quadlet_settings[$_cq_definition]}"
+    done <<< "$_cq_values"
 }
 
 # These directives use the last surviving assignment. Preserve every
