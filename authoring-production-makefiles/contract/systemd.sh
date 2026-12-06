@@ -158,9 +158,9 @@ contract_systemd() {
     local -a units=("$entry" "$@") journal=()
     case $action in
         start|stop|restart) systemctl --user "$action" "$entry" ;;
+        status) systemctl --user --no-pager status "$entry" ;;
         daemon-reload) systemctl --user daemon-reload ;;
         reset-failed) systemctl --user reset-failed "${units[@]}" ;;
-        status) systemctl --user --no-pager status "${units[@]}" ;;
         logs)
             for unit in "${units[@]}"; do journal+=(--unit "$unit"); done
             journalctl --user --no-pager -n 100 --follow "${journal[@]}"
