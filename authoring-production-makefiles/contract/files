@@ -1,4 +1,5 @@
 checkout.sh
 conformance.sh
 generations.sh
+quadlet-settings.sh
 systemd.sh
