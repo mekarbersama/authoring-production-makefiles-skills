@@ -3,4 +3,5 @@ cmd.sh
 conformance.sh
 generations.sh
 help.sh
+quadlet-settings.sh
 systemd.sh
