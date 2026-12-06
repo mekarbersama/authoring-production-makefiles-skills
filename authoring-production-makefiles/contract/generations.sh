@@ -25,17 +25,26 @@ contract_image_id() {
     fi
 }
 
-# The record's first line is the source SHA and generation, followed by one
-# tab-separated reference and image ID per ordered image. This parser checks
-# the names before a caller can use a record for recovery or registration.
+# The first line holds the source SHA, generation, and optional recipe digest.
+# Each following line holds a reference and image ID in the configured order.
+# All fields are tab separated.
 _contract_read_generation() {
-    local record=$1 sha=$2 generation=$3 ref id index tag
+    local record=$1 sha=$2 generation=$3 ref id index tag header recipe=
     shift 3
     local -a names=("$@") rows
     tag=$sha
     if ((generation > 0)); then tag+=-$generation; fi
+    [[ -f $record && ! -L $record ]] || {
+        printf 'Expected a local generation record at %s.\n' "$record" >&2
+        return 1
+    }
     mapfile -t rows < "$record" || return
-    if [[ ${rows[0]-} == "$sha"$'\t'"$generation" && ${#rows[@]} == $(("${#names[@]}" + 1)) ]]; then
+    header=$sha$'\t'$generation
+    if [[ ${rows[0]-} == "$header"$'\t'* ]]; then
+        recipe=${rows[0]#"$header"$'\t'}
+        if [[ $recipe =~ ^[[:xdigit:]]{64}$ ]]; then header+=$'\t'$recipe; fi
+    fi
+    if [[ ${rows[0]-} == "$header" && ${#rows[@]} == $((${#names[@]} + 1)) ]]; then
         contract_images=()
         contract_image_ids=()
         for index in "${!names[@]}"; do
@@ -46,10 +55,23 @@ _contract_read_generation() {
             contract_images+=("$ref")
             contract_image_ids+=("$id")
         done
-        [[ ${#contract_images[@]} != "${#names[@]}" ]] || return 0
+        if [[ ${#contract_images[@]} == "${#names[@]}" ]]; then
+            contract_record_recipe=$recipe
+            return 0
+        fi
     fi
     printf 'Invalid image generation record at %s.\n' "$record" >&2
     return 1
+}
+
+# Read a local record without querying the image store. Callers supply the
+# configured image names in deployment order.
+contract_read_generation() {
+    if [[ $# -lt 4 || ! $2 =~ ^[0-9a-f]{40}$ || ! $3 =~ ^(0|[1-9][0-9]{0,17})$ ]]; then
+        printf 'Provide a full source revision, a non-negative generation, and the release image names.\n' >&2
+        return 1
+    fi
+    _contract_read_generation "$@"
 }
 
 _contract_verify_generation() {
@@ -68,6 +90,46 @@ _contract_verify_generation() {
             return "$status"
         fi
     done
+}
+
+contract_generation_is_pruned() {
+    local record=$1
+    [[ -f $record && ! -L $record && ! -L $record.pruned && $record -ef $record.pruned ]]
+}
+
+# After image removal, bind the marker to the immutable record. Retrying a
+# completed marker is safe and a foreign file at the marker path is preserved.
+contract_mark_generation_pruned() {
+    local record=$1
+    if contract_generation_is_pruned "$record"; then return 0; fi
+    [[ -f $record && ! -L $record ]] || {
+        printf 'Expected a local generation record at %s.\n' "$record" >&2
+        return 1
+    }
+    ln -T -- "$record" "$record.pruned"
+}
+
+# Select the exact locally recorded release. The caller holds the deployment
+# lock and can register the verified images without an application checkout.
+contract_select_generation() {
+    local sha=$1 generation=$2 rebuild=$3 state=$4 pod=$5 record
+    shift 5
+    [[ $sha =~ ^[[:xdigit:]]{40}$ ]] || {
+        printf 'Exact release selection requires a full COMMIT SHA.\n' >&2
+        return 1
+    }
+    [[ $generation =~ ^(0|[1-9][0-9]{0,17})$ && $rebuild == 0 ]] || {
+        printf 'Use a non-negative GENERATION with REBUILD=0.\n' >&2
+        return 1
+    }
+    sha=${sha,,}
+    record=$state/$sha/$generation
+    if contract_generation_is_pruned "$record"; then
+        printf 'Generation %s for %s was pruned and is unavailable for exact rollback.\n' "$generation" "$sha" >&2
+        return 1
+    fi
+    contract_read_generation "$record" "$sha" "$generation" "$@" || return
+    _contract_verify_generation "$pod"
 }
 
 _contract_remove_pending_tags() {
@@ -94,7 +156,7 @@ _contract_recover_generation() {
     for name in "${names[@]}"; do temporary+=("$name:build-${pending##*.}"); done
 
     if [[ -f $pending/publishing ]]; then
-        IFS=$'\t' read -r _ generation < "$pending/publishing" || return
+        IFS=$'\t' read -r _ generation _ < "$pending/publishing" || return
         [[ $generation =~ ^(0|[1-9][0-9]{0,17})$ ]] || return 1
         if [[ ! $pending/publishing -ef $directory/$generation ]]; then
             if [[ -e $directory/$generation || -L $directory/$generation ]]; then
@@ -115,18 +177,24 @@ _contract_recover_generation() {
 # Caller holds the deployment mutation lock. BUILD receives a private working
 # directory followed by one temporary reference per image, in the given order.
 # POD names a function or executable that invokes the application's Podman.
-# On success, contract_images contains the verified ordered release references.
+# Set contract_recipe_revision to record the recipe digest for a new build.
+# On success, contract_images and contract_image_ids contain the verified
+# ordered release images, with their provenance in contract_record_recipe.
 contract_prepare_images() {
     local sha=$1 rebuild=$2 state=$3 pod=$4 build=$5 legacy=$6
     shift 6
     local -a names=("$@") refs=() temporary=() ids=()
     local directory="$state/$sha" name path pending generation index ref id status
-    local latest=-1 tag
+    local latest=-1 tag recipe=${contract_recipe_revision:-}
     local -A seen=()
     [[ $sha =~ ^[0-9a-f]{40}$ && ( $rebuild == 0 || $rebuild == 1 ) && ${#names[@]} -gt 0 ]] || {
         printf 'Select a full commit SHA and use REBUILD=0 or REBUILD=1.\n' >&2
         return 1
     }
+    if [[ -n $recipe && ! $recipe =~ ^[[:xdigit:]]{64}$ ]]; then
+        printf 'Provide a 64-hex recipe digest in contract_recipe_revision.\n' >&2
+        return 1
+    fi
     for name in "${names[@]}"; do
         [[ $name =~ ^localhost/[a-z0-9]+([._-][a-z0-9]+)*$ && ! ${seen[$name]+duplicate} ]] || {
             printf 'Invalid or duplicate local image name: %s.\n' "$name" >&2
@@ -151,7 +219,7 @@ contract_prepare_images() {
         if id=$(contract_image_id "$pod" "$ref"); then
             path=$(mktemp "$directory/.adopt.XXXXXXXX") || return
             printf '%s\t0\n%s\t%s\n' "$sha" "$ref" "$id" > "$path" || return
-            ln -- "$path" "$directory/0" || return
+            ln -T -- "$path" "$directory/0" || return
             rm -- "$path" || return
             latest=0
         else
@@ -160,13 +228,22 @@ contract_prepare_images() {
         fi
     fi
     if ((latest >= 0 && rebuild == 0)); then
-        _contract_read_generation "$directory/$latest" "$sha" "$latest" "${names[@]}" || return
-        _contract_verify_generation "$pod" || return
-        printf 'Reused %s\n' "${contract_images[@]}"
-        return
+        path=$directory/$latest
+        if contract_generation_is_pruned "$path"; then
+            printf 'Generation %s for %s was pruned. Building a new generation.\n' "$latest" "$sha"
+        else
+            _contract_read_generation "$path" "$sha" "$latest" "${names[@]}" || return
+            _contract_verify_generation "$pod" || return
+            printf 'Reused %s\n' "${contract_images[@]}"
+            return
+        fi
     fi
 
     generation=$((latest + 1))
+    if ((generation > 999999999999999999)); then
+        printf 'No more generation numbers are available for %s.\n' "$sha" >&2
+        return 1
+    fi
     tag=$sha
     if ((generation > 0)); then tag+=-$generation; fi
     for name in "${names[@]}"; do
@@ -199,7 +276,9 @@ contract_prepare_images() {
     # The hard link atomically commits the exact record and cannot overwrite
     # any generation that appeared while the recipe was running.
     {
-        printf '%s\t%s\n' "$sha" "$generation"
+        printf '%s\t%s' "$sha" "$generation"
+        if [[ -n $recipe ]]; then printf '\t%s' "$recipe"; fi
+        printf '\n'
         for index in "${!refs[@]}"; do printf '%s\t%s\n' "${refs[index]}" "${ids[index]}"; done
     } > "$pending/record" || return
     mv -T -- "$pending/record" "$pending/publishing" || return
@@ -209,7 +288,8 @@ contract_prepare_images() {
     contract_images=("${refs[@]}")
     contract_image_ids=("${ids[@]}")
     _contract_verify_generation "$pod" || return
-    ln -- "$pending/publishing" "$directory/$generation" || return
+    ln -T -- "$pending/publishing" "$directory/$generation" || return
     _contract_recover_generation "$directory" "$pending" "$sha" "$pod" "${names[@]}" || return
+    contract_record_recipe=$recipe
     printf 'Built %s\n' "${contract_images[@]}"
 }
