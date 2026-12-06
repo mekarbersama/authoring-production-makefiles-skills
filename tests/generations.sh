@@ -223,6 +223,29 @@ for invalid_recipe in short "$recipe"$'\t'extra; do
     state=$invalid_state reject_exact 'Invalid image generation record' "$sha" 12 0
 done
 
+# A rejected record must preserve all outputs from the previous complete read.
+contract_read_generation "$record" "$sha" 12 "${names[@]}"
+[[ $contract_record_recipe == "$recipe" ]]
+
+{
+    printf '%s\t12\t%s\n' "$sha" "$changed_recipe"
+    printf '%s:%s-12\t%064d\n' "${names[0]}" "$sha" 99
+    printf '%s:%s-12\t%s\n' "${names[1]}" "$sha" invalid
+    tail -n 1 "$record"
+} > "$invalid_state/$sha/12"
+if contract_read_generation "$invalid_state/$sha/12" "$sha" 12 "${names[@]}" 2> "$fixture/out"; then
+    die 'Accepted an invalid second image row'
+fi
+grep -Fq 'Invalid image generation record' "$fixture/out"
+{
+    printf '%s\t12\t%s\n' "$sha" "$contract_record_recipe"
+    for index in "${!contract_images[@]}"; do
+        printf '%s\t%s\n' "${contract_images[index]}" "${contract_image_ids[index]}"
+    done
+} > "$fixture/selected-record"
+diff -u "$record" "$fixture/selected-record"
+[[ ${#contract_image_ids[@]} == ${#names[@]} ]]
+
 # A pre-existing legacy bare tag is adopted only for an opted-in single image.
 state=$fixture/legacy-state
 names=(localhost/legacy)

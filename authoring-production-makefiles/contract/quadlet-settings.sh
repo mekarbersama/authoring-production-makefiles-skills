@@ -2,62 +2,91 @@
 
 declare -gA _contract_quadlet_settings=()
 
+# Visit each directory before its children, in sorted sibling order.
+# The result and visited set are local to the drop-in search.
+_contract_quadlet_search_dirs() {
+    local path=$1 shared=$2 resolved child first_component
+    if ! IFS= read -r -d '' resolved < <(realpath -ez -- "$path" 2>/dev/null); then
+        printf 'Could not search Quadlet drop-ins at %s.\n' "$path" >&2
+        return 1
+    fi
+    if [[ $resolved == *.d || ${_cq_seen_dirs[$resolved]+seen} ]]; then return 0; fi
+    if [[ -n $shared && $resolved == "$shared/"* ]]; then
+        first_component=${resolved#"$shared/"}
+        if [[ ${first_component%%/*} =~ ^[0-9]+$ ]]; then return 0; fi
+    fi
+    if [[ ! -d $resolved || ! -r $resolved || ! -x $resolved ]]; then
+        printf 'Could not search Quadlet drop-ins at %s.\n' "$path" >&2
+        return 1
+    fi
+    _cq_seen_dirs[$resolved]=1
+    _cq_search_dirs+=("$resolved")
+    for child in "$resolved/"*; do
+        [[ -d $child ]] || continue
+        _contract_quadlet_search_dirs "$child" "$shared" || return
+    done
+}
+
 # Consumers may supply a checked CONTRACT_QUADLET_PODMAN_MAJOR and a
 # CONTRACT_QUADLET_CONFIG_DIR. Otherwise use the local Podman and XDG config.
+# A major-only override uses Podman 5.6 or the given major's initial release.
 # CONTRACT_QUADLET_SYSTEM_ROOT prefixes the system paths for offline fixtures.
 _contract_quadlet_dropins() {
-    local unit=$1 extension=${1##*.} prefix=${1%.*} major version
+    local definition=$1 unit=${1##*/} major minor=0 version resolved
+    local extension=${unit##*.} prefix=${unit%.*}
+    local LC_ALL=C
     local system_root=${CONTRACT_QUADLET_SYSTEM_ROOT:-}
     local administrator=$system_root/etc/containers/systemd/users
     local distribution=$system_root/usr/share/containers/systemd/users
-    local root directory scope file name complete template=
+    local root directory scope file name shared template=
     local -a roots=(
         "${XDG_RUNTIME_DIR:-/run/user/$EUID}/containers/systemd"
         "${CONTRACT_QUADLET_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd}"
-        "$administrator/$EUID" "$administrator"
+        "$administrator" "$administrator/$EUID"
     )
-    local -a search_dirs=() scopes=("$unit.d") prune
-    local -A paths=()
+    local -a _cq_search_dirs=() scopes=("$unit.d") dropin_dirs=()
+    local -A _cq_seen_dirs=() paths=()
     local -n dropin_result=$2
 
     major=${CONTRACT_QUADLET_PODMAN_MAJOR:-}
     if [[ -z $major ]]; then
         version=$(podman --version) || return
         version=${version##* }
-        major=${version%%.*}
+        if [[ $version =~ ^([0-9]+)\.([0-9]+)(\.|$) ]]; then
+            major=${BASH_REMATCH[1]}
+            minor=${BASH_REMATCH[2]}
+        else
+            major=${version%%.*}
+        fi
+    elif [[ $major == 5 ]]; then
+        minor=6
     fi
     if [[ ! $major =~ ^[0-9]+$ ]]; then
         printf 'Could not determine the Podman major version.\n' >&2
         return 1
     fi
-    if (( 10#$major >= 6 )); then
-        roots+=("$distribution/$EUID" "$distribution")
+    major=$((10#$major))
+    minor=$((10#$minor))
+    if ((major >= 6)); then
+        roots+=("$distribution" "$distribution/$EUID")
     fi
 
+    # This runs in the settings-reading subshell so caller glob options survive.
+    set +f
+    unset GLOBIGNORE GLOBSORT
+    shopt -u failglob nocaseglob
+    shopt -s nullglob dotglob
     for root in "${roots[@]}"; do
         [[ -e $root || -L $root ]] || continue
-        prune=(-name '*.d')
+        shared=
         if [[ $root == "$administrator" || $root == "$distribution" ]]; then
-            # Numeric directories immediately under a shared root are UID roots.
-            prune+=(-o '(' -path './[0-9]*' ! -path './*/*' ! -name '*[!0-9]*' ')')
-        fi
-        complete=
-        while IFS= read -r -d '' directory; do
-            if [[ -z $directory ]]; then
-                complete=1
-                break
+            # Numeric subdirectories under a shared root are searched separately.
+            if ! IFS= read -r -d '' shared < <(realpath -ez -- "$root" 2>/dev/null); then
+                printf 'Could not search Quadlet drop-ins at %s.\n' "$root" >&2
+                return 1
             fi
-            search_dirs+=("$root${directory#.}")
-        done < <(
-            cd -- "$root" &&
-                find -L . \( "${prune[@]}" \) -prune -o -type d -print0 |
-                LC_ALL=C sort -z &&
-                printf '\0'
-        )
-        if [[ -z $complete ]]; then
-            printf 'Could not search Quadlet drop-ins at %s.\n' "$root" >&2
-            return 1
         fi
+        _contract_quadlet_search_dirs "$root" "$shared" || return
     done
 
     if [[ $prefix == *@* ]]; then
@@ -72,24 +101,33 @@ _contract_quadlet_dropins() {
     done
     scopes+=("$extension.d")
 
-    # This runs in the settings-reading subshell so caller glob options survive.
-    set +f
-    unset GLOBIGNORE
-    shopt -u failglob nocaseglob
-    shopt -s nullglob dotglob
-    # Same-name files compete by specificity, then by search-root precedence.
-    for scope in "${scopes[@]}"; do
-        for root in "${search_dirs[@]}"; do
-            directory=$root/$scope
-            [[ -e $directory || -L $directory ]] || continue
-            if [[ ! -d $directory || ! -r $directory || ! -x $directory ]]; then
-                printf 'Could not read Quadlet drop-in directory at %s.\n' "$directory" >&2
-                return 1
-            fi
-            for file in "$directory/"*.conf; do
-                name=${file##*/}
-                if [[ ! ${paths[$name]+present} ]]; then paths[$name]=$file; fi
-            done
+    if ((major > 6 || (major == 6 && minor >= 2))); then
+        # The resolved definition's directory comes last at each specificity.
+        if ! IFS= read -r -d '' resolved < <(realpath -ez -- "$definition" 2>/dev/null); then
+            resolved=$definition
+        fi
+        _cq_search_dirs+=("$(dirname -- "$resolved")")
+    fi
+
+    if ((major == 5 && minor < 6)); then
+        for root in "${_cq_search_dirs[@]}"; do
+            for scope in "${scopes[@]}"; do dropin_dirs+=("$root/$scope"); done
+        done
+    else
+        for scope in "${scopes[@]}"; do
+            for root in "${_cq_search_dirs[@]}"; do dropin_dirs+=("$root/$scope"); done
+        done
+    fi
+    # The first file with each basename wins in the generator's search order.
+    for directory in "${dropin_dirs[@]}"; do
+        [[ -e $directory || -L $directory ]] || continue
+        if [[ ! -d $directory || ! -r $directory || ! -x $directory ]]; then
+            printf 'Could not read Quadlet drop-in directory at %s.\n' "$directory" >&2
+            return 1
+        fi
+        for file in "$directory/"*.conf; do
+            name=${file##*/}
+            if [[ ! ${paths[$name]+present} ]]; then paths[$name]=$file; fi
         done
     done
 
@@ -122,7 +160,11 @@ _contract_quadlet_read_files() (
         /^[[:alnum:]_-]+[ \t]*=/ && section != "" {
             name = section $0; sub(/[ \t]*=.*/, "", name)
             sub(/^[^=]*=[ \t]*/, "")
-            if ($0 == "") { delete records[name]; next }
+            if ($0 == "") {
+                delete records[name]
+                # An explicitly empty Entrypoint can clear the image entrypoint.
+                if (name != "[Container]Entrypoint") next
+            }
             records[name] = records[name] name "\t" $0 "\n"
         }
         END { for (name in records) printf "%s", records[name] }
@@ -133,7 +175,7 @@ _contract_quadlet_read() (
     set -o pipefail
     local definition=$1
     local -a dropins
-    _contract_quadlet_dropins "${definition##*/}" dropins || exit $?
+    _contract_quadlet_dropins "$definition" dropins || exit $?
     _contract_quadlet_read_files "$definition" "${dropins[@]}"
 )
 
@@ -174,7 +216,8 @@ contract_quadlet_values() {
 _contract_quadlet_effective() (
     set -o pipefail
     LC_ALL=C awk -F '\t' '
-        $1 ~ /^\[Container\](Image|Pull|Pod|ContainerName|Exec|LogDriver|Notify|HealthCmd|HealthInterval|HealthRetries|HealthStartPeriod|HealthTimeout|StopSignal|StopTimeout|UserNS)$/ ||
+        $1 ~ /^\[Container\](Image|Pull|Pod|ContainerName|Entrypoint|Exec|LogDriver|Notify|HealthCmd|HealthInterval|HealthRetries|HealthStartPeriod|HealthTimeout|StopSignal|StopTimeout|UserNS)$/ ||
+        $1 ~ /^\[(Artifact|Build|Container|Image|Kube|Network|Pod|Volume)\]ServiceName$/ ||
         $1 ~ /^\[Pod\](PodName|ExitPolicy|UserNS)$/ ||
         $1 ~ /^\[Network\](NetworkName|Driver)$/ ||
         $1 ~ /^\[Volume\]VolumeName$/ ||

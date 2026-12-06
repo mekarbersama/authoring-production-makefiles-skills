@@ -99,13 +99,15 @@ stopped and external containers, and every image with tags outside the generatio
 records.
 
 Let the contract journal the image ID and tags before detaching them individually.
-Remove the image without force after the final protection check. Keep immutable
+For an untagged image, the contract journals and attaches a private temporary tag so
+that a concurrent additional tag blocks non-force removal by ID. Remove the image
+without force after the final protection check. Keep immutable
 generation records. When a release loses an image, hard-link a `.pruned` marker to its
 generation record so exact install reports that the recorded release was pruned.
 Preserve its build generation number permanently. Reconcile the separate prune journal
 under the deployment mutation lock before live prune, build or install. Restore missing
-detached tags if the image survived or finish prune markers if it was deleted. Preserve
-conflicts for operator resolution.
+detached tags or remove the private temporary tag if the image survived. Finish prune
+markers if the image was deleted. Preserve conflicts for operator resolution.
 
 ## Choose the entry unit and verify releases before start
 
@@ -148,12 +150,16 @@ probe.
 
 Use `contract_quadlet_resolve` on each installed Quadlet definition. The resolver
 searches for the specific unit, matching template and truncated dash-prefix scopes, then
-type-wide drop-ins like `container.d`. Same-name files resolve by scope specificity,
-then by search-root precedence. The search covers runtime and configuration roots,
-per-user and shared administrator roots, and their distribution counterparts on Podman
-6+. Shared roots exclude other UIDs' subtrees. Surviving `.conf` files apply in filename
-order. Comments and backslash continuations are handled, and an empty assignment clears
-earlier values of that directive.
+type-wide drop-ins like `container.d`. For the same filename, Podman 5.6+ prioritizes
+scope specificity before search order. Earlier Podman 5 releases prioritize search
+order first. The search visits the runtime, configuration, shared administrator and
+matching administrator UID directories in that order. Podman 6+ also searches shared
+distribution and matching distribution UID directories. Shared roots exclude other
+UIDs' subtrees. Podman 6.2+ checks the resolved definition's directory after the normal
+roots at each scope. Surviving `.conf` files apply in filename order. The resolver handles
+comments and backslash continuations.
+An empty assignment clears earlier values of that directive. An explicit
+`[Container] Entrypoint=` is retained because it can clear the image entrypoint.
 
 Validate the resulting values rather than checking only the template or adjacent files.
 Use `contract_quadlet_require_value` for a single required value and

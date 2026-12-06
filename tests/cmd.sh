@@ -23,6 +23,11 @@ assert_args() {
     done
 }
 
+cmd_words=(stale)
+contract_parse_cmd 'new arguments' cmd_words
+[[ ${#cmd_words[@]} == 2 && ${cmd_words[0]} == new && ${cmd_words[1]} == arguments ]] ||
+    die 'CMD parser did not update the caller array'
+
 assert_args ''
 assert_args $' \t\n\v\f\r'
 assert_args $'route:list\t--json\n--compact' route:list --json --compact
