@@ -62,6 +62,16 @@ run() (
     contract_lock "$fixture/lock"
     contract_prepare_images "$sha" "$1" "$state" fake_pod build "${2:-no}" "${names[@]}" || return
     printf 'selected %s\n' "${contract_images[@]}"
+    printf 'recipe=%s\n' "${contract_record_recipe:-}"
+)
+
+run_exact() (
+    cd -- "$fixture"
+    git() { touch "$fixture/git-called"; return 64; }
+    contract_lock "$fixture/lock"
+    contract_select_generation "$1" "$2" "$3" "$state" fake_pod "${names[@]}" || return
+    printf 'selected %s\n' "${contract_images[@]}"
+    printf 'recipe=%s\n' "$contract_record_recipe"
 )
 
 selected() {
@@ -69,6 +79,16 @@ selected() {
     local -a expected=()
     for name in "${names[@]}"; do expected+=("selected $name:$tag"); done
     diff -u <(printf '%s\n' "${expected[@]}") <(grep '^selected ' "$output")
+}
+
+reject_exact() {
+    local diagnostic=$1
+    shift
+    if run_exact "$@" > "$fixture/out" 2>&1; then die "Accepted exact selection $*"; fi
+    grep -Fq -- "$diagnostic" "$fixture/out" || {
+        cat "$fixture/out" >&2
+        die "Expected exact selection to report $diagnostic"
+    }
 }
 
 run 1 > "$fixture/out"
@@ -130,14 +150,88 @@ run 1 > "$fixture/out" 2>&1 || status=$?
 [[ $status == 125 ]] || die "Image inspection status was $status, expected 125"
 rm "$fixture/inspect-error"
 
+recipe=ab818d8d82195569ebc7ff457c1b79a850afbac61702eb909d94f817d5db8049
+changed_recipe=0877FDD752338E41BF3AEE50E06E866746C81BEE6374481E9128659509A4ED9B
+contract_recipe_revision=$recipe run 1 > "$fixture/out"
+selected "$sha-12" "$fixture/out"
+head -n 1 "$state/$sha/12" > "$fixture/header"
+diff -u <(printf '%s\t12\t%s\n' "$sha" "$recipe") "$fixture/header"
+grep -Fxq "recipe=$recipe" "$fixture/out"
+contract_recipe_revision=$changed_recipe run 0 > "$fixture/out"
+selected "$sha-12" "$fixture/out"
+grep -Fxq "recipe=$recipe" "$fixture/out"
+run 0 > "$fixture/out"
+grep -Fxq "recipe=$recipe" "$fixture/out"
+
+count=$(cat "$fixture/build-count")
+run_exact "${sha^^}" 0 0 > "$fixture/out"
+selected "$sha" "$fixture/out"
+grep -Fxq 'recipe=' "$fixture/out"
+run_exact "$sha" 12 0 > "$fixture/out"
+selected "$sha-12" "$fixture/out"
+grep -Fxq "recipe=$recipe" "$fixture/out"
+reject_exact 'full COMMIT SHA' 0123456 12 0
+reject_exact 'non-negative GENERATION' "$sha" -1 0
+reject_exact 'non-negative GENERATION' "$sha" 012 0
+reject_exact 'REBUILD=0' "$sha" 12 1
+reject_exact 'Expected a local generation record' "$sha" 99 0
+reject_exact 'make build REBUILD=1' "$sha" 10 0
+reject_exact 'make build REBUILD=1' "$sha" 11 0
+[[ ! -e $fixture/git-called && $(cat "$fixture/build-count") == "$count" ]]
+
+record=$state/$sha/12
+cp -- "$record" "$fixture/prior-record"
+cp -- "$record" "$record.pruned"
+if contract_generation_is_pruned "$record"; then die 'Accepted a copied marker'; fi
+if contract_mark_generation_pruned "$record" 2> "$fixture/out"; then die 'Replaced a copied marker'; fi
+cmp -- "$record" "$record.pruned"
+rm -- "$record.pruned"
+ln -s -- "$record" "$record.pruned"
+run_exact "$sha" 12 0 > "$fixture/out"
+selected "$sha-12" "$fixture/out"
+rm -- "$record.pruned"
+contract_mark_generation_pruned "$record"
+contract_mark_generation_pruned "$record"
+contract_generation_is_pruned "$record"
+reject_exact 'was pruned and is unavailable for exact rollback' "$sha" 12 0
+rm -- "$fixture/images/parcel-php:$sha-12"
+run 0 > "$fixture/out"
+selected "$sha-13" "$fixture/out"
+grep -Fxq 'recipe=' "$fixture/out"
+cmp -- "$fixture/prior-record" "$record"
+[[ $record -ef $record.pruned ]]
+
+touch "$fixture/interrupt"
+if contract_recipe_revision=$recipe run 1 > "$fixture/out"; then die 'Expected interrupted publication with a recipe digest'; fi
+[[ -f $fixture/images/parcel-php:$sha-14 && -f $fixture/images/parcel-caddy:$sha-14 ]]
+run 0 > "$fixture/out"
+selected "$sha-13" "$fixture/out"
+[[ ! -e $fixture/images/parcel-php:$sha-14 && ! -e $fixture/images/parcel-caddy:$sha-14 ]]
+[[ ! -e $state/$sha/14 ]]
+
+count=$(cat "$fixture/build-count")
+if contract_recipe_revision=short run 1 > "$fixture/out" 2>&1; then die 'Published an invalid recipe digest'; fi
+grep -Fq '64-hex recipe digest' "$fixture/out"
+[[ $(cat "$fixture/build-count") == "$count" ]]
+invalid_state=$fixture/invalid-state
+mkdir -p -- "$invalid_state/$sha"
+for invalid_recipe in short "$recipe"$'\t'extra; do
+    {
+        printf '%s\t12\t%s\n' "$sha" "$invalid_recipe"
+        tail -n +2 "$record"
+    } > "$invalid_state/$sha/12"
+    state=$invalid_state reject_exact 'Invalid image generation record' "$sha" 12 0
+done
+
 # A pre-existing legacy bare tag is adopted only for an opted-in single image.
 state=$fixture/legacy-state
 names=(localhost/legacy)
 printf '%064d\n' 5 > "$fixture/images/legacy:$sha"
 count=$(cat "$fixture/build-count")
 if run 0 > "$fixture/out" 2>&1; then die 'Adopted an untracked tag without legacy opt-in'; fi
-run 0 yes > "$fixture/out"
+contract_recipe_revision=$recipe run 0 yes > "$fixture/out"
 selected "$sha" "$fixture/out"
+grep -Fxq 'recipe=' "$fixture/out"
 [[ $(cat "$fixture/build-count") == "$count" ]]
 printf '%064d\n' 6 > "$fixture/images/legacy:$sha"
 if run 0 yes > "$fixture/out" 2>&1; then die 'Re-adopted a replaced legacy tag'; fi
