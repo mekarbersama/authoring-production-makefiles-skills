@@ -19,7 +19,7 @@ _contract_prune_read_records() {
         }
         for file in "$directory"/*; do
             generation=${file##*/}
-            [[ $generation =~ ^(0|[1-9][0-9]{0,17})$ ]] || continue
+            _contract_valid_generation "$generation" || continue
             contract_read_generation "$file" "$sha" "$generation" "$@" || return
             key=$sha/$generation
             for index in "${!contract_images[@]}"; do
@@ -39,11 +39,12 @@ _contract_prune_plan() (
     unset GLOBIGNORE
     shopt -u failglob dotglob nocaseglob
     shopt -s nullglob
-    local root=$1 pod=$2 registered=$3 listing id refs ref
-    shift 3
+    local root=$1 pod=$2 registered=$3 guard=$4 guard_owner=$5 listing id refs ref
+    shift 5
     local -a tags=()
     local -A recorded_refs=() generations=() protected=() attached=()
     _contract_prune_read_records "$root" recorded_refs generations "$@" || return
+    if [[ -n $guard ]]; then recorded_refs[$guard]=$guard_owner; fi
 
     listing=$("$registered") || return
     refs=$("$pod" ps --all --external --no-trunc --format '{{.ImageID}}') || return
@@ -90,14 +91,16 @@ _contract_prune_plan() (
 )
 
 # Call under the deployment mutation lock before build, install, or live prune.
-# The journal holds the image ID and only the tags attached when pruning began.
+# The journal holds the image ID and either the attached recorded tags or the
+# private tag used to guard an untagged image during removal.
 # The immutable records determine which exact rollbacks need prune markers.
 contract_reconcile_image_prune() (
     set +f
     unset GLOBIGNORE
     shopt -u failglob dotglob nocaseglob
     shopt -s nullglob
-    local root=$1 journal=$2 pod=$3 id ref actual status key
+    local root=$1 journal=$2 pod=$3 id ref actual status key guard=
+    local first_ref=1
     shift 3
     local -a rows=() detached=() releases=()
     local -A recorded_refs=() generations=()
@@ -112,7 +115,15 @@ contract_reconcile_image_prune() (
         printf 'Image prune journal does not match the generation records at %s.\n' "$journal" >&2
         return 1
     fi
-    for ref in "${rows[@]:1}"; do
+    if [[ ${rows[1]-} == guard=* ]]; then
+        guard=${rows[1]#guard=}
+        if [[ ! $guard =~ ^localhost/contract-prune:prune-[a-zA-Z0-9]{8}$ || ${#rows[@]} != 2 ]]; then
+            printf 'Image prune journal has an invalid guard tag at %s.\n' "$journal" >&2
+            return 1
+        fi
+        first_ref=2
+    fi
+    for ref in "${rows[@]:first_ref}"; do
         if [[ -z $ref || ${recorded_refs[$ref]-} != "$id" ]]; then
             printf 'Image prune journal has an unrecorded tag at %s: %s.\n' "$journal" "$ref" >&2
             return 1
@@ -120,7 +131,19 @@ contract_reconcile_image_prune() (
     done
 
     if "$pod" image exists "$id"; then
-        for ref in "${rows[@]:1}"; do
+        if [[ -n $guard ]]; then
+            if actual=$(contract_image_id "$pod" "$guard"); then
+                if [[ $actual != "$id" ]]; then
+                    printf 'Image tag %s changed during prune. Resolve the conflict before retrying.\n' "$guard" >&2
+                    return 1
+                fi
+                "$pod" untag "$id" "$guard" || return
+            else
+                status=$?
+                ((status == 1)) || return "$status"
+            fi
+        fi
+        for ref in "${rows[@]:first_ref}"; do
             if actual=$(contract_image_id "$pod" "$ref"); then
                 if [[ $actual != "$id" ]]; then
                     printf 'Image tag %s changed during prune. Resolve the conflict before retrying.\n' "$ref" >&2
@@ -153,34 +176,56 @@ _contract_prune_changed() {
 _contract_remove_prune_candidate() {
     local root=$1 journal=$2 pod=$3 registered=$4 id=$5 refs=$6 releases=$7
     shift 7
-    local staged current remaining actual status=0
+    local staged current remaining actual status=0 guard=
+    local -a journal_tags=()
     local -a tags=()
     read -r -a tags <<< "$refs"
     staged=$(mktemp "$journal.XXXXXXXX") || return
-    if ! printf '%s\n' "$id" "${tags[@]}" > "$staged" || ! ln -T -- "$staged" "$journal"; then
+    if ((${#tags[@]} == 0)); then
+        guard=localhost/contract-prune:prune-${staged##*.}
+        if contract_image_id "$pod" "$guard" >/dev/null; then
+            printf 'Reserved image prune tag %s is already in use. Retry pruning.\n' "$guard" >&2
+            rm -f -- "$staged"
+            return 1
+        else
+            status=$?
+            if ((status != 1)); then
+                rm -f -- "$staged"
+                return "$status"
+            fi
+            status=0
+        fi
+        journal_tags=("guard=$guard")
+    else
+        journal_tags=("${tags[@]}")
+    fi
+    if ! printf '%s\n' "$id" "${journal_tags[@]}" > "$staged" || ! ln -T -- "$staged" "$journal"; then
         rm -f -- "$staged"
         return 1
     fi
     rm -- "$staged" || return
 
-    # Keep one tag so Podman can remove by ID without forcing removal.
-    # Recheck the store after detaching tags, before asking Podman to delete.
-    if ((${#tags[@]} > 1)); then
-        if "$pod" untag "$id" "${tags[@]:1}"; then
-            remaining=${tags[0]}
-            if current=$(_contract_prune_plan "$root" "$pod" "$registered" "$@"); then
-                if [[ $'\n'$current$'\n' != *$'\n'"$id|$remaining|$releases"$'\n'* ]]; then
-                    _contract_prune_changed || status=$?
-                fi
-            else
-                status=$?
+    # Keep one known tag so an extra tag makes non-force removal by ID fail.
+    if [[ -n $guard ]]; then
+        remaining=$guard
+        "$pod" tag "$id" "$guard" || status=$?
+    else
+        remaining=${tags[0]}
+        if ((${#tags[@]} > 1)); then
+            "$pod" untag "$id" "${tags[@]:1}" || status=$?
+        fi
+    fi
+    if ((status == 0)); then
+        if current=$(_contract_prune_plan "$root" "$pod" "$registered" "$guard" "$id" "$@"); then
+            if [[ $'\n'$current$'\n' != *$'\n'"$id|$remaining|$releases"$'\n'* ]]; then
+                _contract_prune_changed || status=$?
             fi
         else
             status=$?
         fi
     fi
-    if ((status == 0 && ${#tags[@]})); then
-        if ! actual=$(contract_image_id "$pod" "${tags[0]}") || [[ $actual != "$id" ]]; then
+    if ((status == 0)); then
+        if ! actual=$(contract_image_id "$pod" "$remaining") || [[ $actual != "$id" ]]; then
             _contract_prune_changed || status=$?
         fi
     fi
@@ -228,7 +273,7 @@ contract_prune_images() {
     if [[ $dry_run == 0 ]]; then
         contract_reconcile_image_prune "$root" "$journal" "$pod" "$@" || return
     fi
-    plan=$(_contract_prune_plan "$root" "$pod" "$registered" "$@") || return
+    plan=$(_contract_prune_plan "$root" "$pod" "$registered" '' '' "$@") || return
     if [[ -z $plan ]]; then
         printf 'No unused release images to prune.\n'
         return
@@ -247,14 +292,14 @@ contract_prune_images() {
     fi
     if [[ $dry_run == 1 ]]; then return 0; fi
     "$confirm" "$application" || return
-    current=$(_contract_prune_plan "$root" "$pod" "$registered" "$@") || return
+    current=$(_contract_prune_plan "$root" "$pod" "$registered" '' '' "$@") || return
     if [[ $current != "$plan" ]]; then
         _contract_prune_changed
         return
     fi
     while IFS='|' read -r id refs releases; do
         if [[ -z $current ]]; then
-            current=$(_contract_prune_plan "$root" "$pod" "$registered" "$@") || return
+            current=$(_contract_prune_plan "$root" "$pod" "$registered" '' '' "$@") || return
         fi
         if [[ $'\n'$current$'\n' != *$'\n'"$id|$refs|$releases"$'\n'* ]]; then
             _contract_prune_changed

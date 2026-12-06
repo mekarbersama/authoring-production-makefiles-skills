@@ -64,11 +64,11 @@ Trace=shadowed-by-runtime
 UNIT
 dropin "$administrator/$EUID/$unit.d/40-administrator.conf" <<'UNIT'
 [Container]
-Trace=administrator-user
+Trace=shadowed-by-shared-administrator
 UNIT
 dropin "$administrator/$unit.d/40-administrator.conf" <<'UNIT'
 [Container]
-Trace=shadowed-by-administrator-user
+Trace=shared-administrator
 UNIT
 dropin "$administrator/$unit.d/50-administrator.conf" <<'UNIT'
 [Container]
@@ -80,7 +80,11 @@ Trace=shadowed-by-administrator
 UNIT
 dropin "$distribution/$EUID/$unit.d/60-distribution.conf" <<'UNIT'
 [Container]
-Trace=distribution-user
+Trace=shadowed-by-shared-distribution
+UNIT
+dropin "$distribution/$unit.d/60-distribution.conf" <<'UNIT'
+[Container]
+Trace=shared-distribution
 UNIT
 dropin "$distribution/nested/$unit.d/70-distribution.conf" <<'UNIT'
 [Container]
@@ -90,16 +94,81 @@ dropin "$distribution/$((EUID + 1))/nested/$unit.d/80-foreign.conf" <<'UNIT'
 [Container]
 Trace=foreign-user
 UNIT
+dropin "$config/a/nested/$unit.d/35-depth-first.conf" <<'UNIT'
+[Container]
+Trace=depth-first
+UNIT
+dropin "$config/a-/$unit.d/35-depth-first.conf" <<'UNIT'
+[Container]
+Trace=shadowed-by-depth-first
+UNIT
+dropin "$administrator/$EUID/nested/$unit.d/45-own-uid.conf" <<'UNIT'
+[Container]
+Trace=own-uid
+UNIT
+dropin "$administrator/$((EUID + 1))/$unit.d/46-foreign.conf" <<'UNIT'
+[Container]
+Trace=foreign-administrator
+UNIT
+ln -s "$administrator/$((EUID + 1))" "$administrator/foreign-user"
 
 contract_quadlet_values "$definition" Container Trace values
-[[ "${values[*]}" == 'definition extension exact long-prefix runtime administrator-user administrator distribution-user distribution' ]] ||
+[[ "${values[*]}" == 'definition extension exact long-prefix runtime depth-first shared-administrator own-uid administrator shared-distribution distribution' ]] ||
     die "Wrong drop-in precedence: ${values[*]}"
 
 podman_version=5.6.0
 contract_quadlet_resolve "$definition"
 contract_quadlet_values "$definition" Container Trace values
-[[ "${values[*]}" == 'definition extension exact long-prefix runtime administrator-user administrator' ]] ||
+[[ "${values[*]}" == 'definition extension exact long-prefix runtime depth-first shared-administrator own-uid administrator' ]] ||
     die "Podman 5 loaded distribution drop-ins: ${values[*]}"
+
+podman_version=5.5.2
+contract_quadlet_resolve "$definition"
+contract_quadlet_values "$definition" Container Trace values
+[[ "${values[*]}" == 'definition extension shadowed-by-exact shadowed-by-longer-prefix runtime depth-first shared-administrator own-uid administrator' ]] ||
+    die "Podman 5.5 did not prioritize its search roots: ${values[*]}"
+
+# The resolved definition directory contributes drop-ins from Podman 6.2.
+linked_unit=linked.container
+linked_definition=$config/$linked_unit
+generic=$fixture/generic
+dropin "$generic/$linked_unit" <<'UNIT'
+[Container]
+Trace=linked-definition
+UNIT
+ln -s "$generic/$linked_unit" "$linked_definition"
+dropin "$generic/$linked_unit.d/10-local.conf" <<'UNIT'
+[Container]
+Trace=local-specific
+UNIT
+dropin "$runtime/container.d/10-local.conf" <<'UNIT'
+[Container]
+Trace=runtime-type
+UNIT
+dropin "$config/$linked_unit.d/20-same.conf" <<'UNIT'
+[Container]
+Trace=config-same
+UNIT
+dropin "$generic/$linked_unit.d/20-same.conf" <<'UNIT'
+[Container]
+Trace=shadowed-by-config
+UNIT
+dropin "$generic/container.d/30-local-only.conf" <<'UNIT'
+[Container]
+Trace=local-type
+UNIT
+
+podman_version=6.1.0
+contract_quadlet_resolve "$linked_definition"
+contract_quadlet_values "$linked_definition" Container Trace values
+[[ "${values[*]}" == 'linked-definition extension runtime-type config-same' ]] ||
+    die "Podman 6.1 loaded drop-ins at the symlink target: ${values[*]}"
+podman_version=6.2.0
+contract_quadlet_resolve "$linked_definition"
+contract_quadlet_values "$linked_definition" Container Trace values
+[[ "${values[*]}" == 'linked-definition extension local-specific config-same local-type' ]] ||
+    die "Wrong drop-in precedence for a linked definition: ${values[*]}"
+rm -- "$runtime/container.d/10-local.conf"
 
 dropin "$definition" <<'UNIT'
 [Container]
@@ -134,10 +203,13 @@ dropin "$definition" <<'UNIT'
 [Container]
 PublishPort=127.0.0.1:8080:80
 PublishPort=127.0.0.1:8081:80
+ServiceName=shadowed
 [Service]
 Restart=no
 UNIT
 dropin "$restart_policy" <<'UNIT'
+[Container]
+ServiceName=registered
 [Service]
 Restart=always
 UNIT
@@ -147,14 +219,18 @@ systemctl() {
     [[ $* == '--user daemon-reload' ]] || return 64
     case $reload_edit in
         shadowed)
-            sed -i 's/Restart=no/Restart=on-failure/' "$definition"
+            sed -i 's/Restart=no/Restart=on-failure/; s/ServiceName=shadowed/ServiceName=other-shadowed/' "$definition"
             printf '# Same winner\n' >> "$restart_policy"
+            ;;
+        clear_entrypoint)
+            printf '\n[Container]\nEntrypoint=\n' >> "$restart_policy"
             ;;
         ordered)
             dropin "$definition" <<'UNIT'
 [Container]
 PublishPort=127.0.0.1:8081:80
 PublishPort=127.0.0.1:8080:80
+ServiceName=other-shadowed
 [Service]
 Restart=on-failure
 UNIT
@@ -168,6 +244,16 @@ systemctl --user daemon-reload
 contract_quadlet_refresh
 contract_quadlet_values "$definition" Service Restart values
 [[ "${values[*]}" == 'on-failure always' ]] || die 'Successful reload check did not refresh the validation snapshot.'
+
+reload_edit=clear_entrypoint
+systemctl --user daemon-reload
+if contract_quadlet_refresh 2> "$fixture/error"; then
+    die 'Accepted a change from the image entrypoint to an explicitly empty entrypoint.'
+fi
+grep -Fxq "Effective Quadlet settings changed during reload for $definition. Review the settings and retry." "$fixture/error"
+contract_quadlet_resolve "$definition"
+contract_quadlet_values "$definition" Container Entrypoint values
+[[ ${#values[@]} == 1 && -z ${values[0]} ]] || die 'Explicitly empty Entrypoint was omitted.'
 
 reload_edit=ordered
 systemctl --user daemon-reload

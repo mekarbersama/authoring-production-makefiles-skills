@@ -70,6 +70,14 @@ case "$*" in
             while IFS= read -r tag; do printf ' %s' "$tag"; done < "$file"
             printf '\n'
         done
+        if [[ -n ${PRUNE_STALE_LIST_ID:-} ]]; then
+            count=0
+            if [[ -e $PRUNE_FIXTURE/list-count ]]; then read -r count < "$PRUNE_FIXTURE/list-count"; fi
+            printf '%s\n' "$((count + 1))" > "$PRUNE_FIXTURE/list-count"
+            if ((count == 1)); then
+                printf '%s\n' localhost/new:tag >> "$PRUNE_FIXTURE/images/$PRUNE_STALE_LIST_ID"
+            fi
+        fi
         ;;
     'image exists '*)
         if [[ ${PRUNE_STORE_ERROR:-0} == 1 ]]; then exit 125; fi
@@ -93,9 +101,15 @@ case "$*" in
     'tag '*)
         file=$(lookup "$2") || exit
         printf '%s\n' "$3" >> "$file"
+        if [[ ${PRUNE_INTERRUPT:-} == guard && $3 == localhost/contract-prune:prune-* ]]; then
+            kill -KILL "$PPID"
+        fi
         ;;
     'image rm --no-prune '*)
         file=$(lookup "$4") || exit
+        if [[ ${PRUNE_RM_RACE_ID:-} == "${file##*/}" ]]; then
+            printf '%s\n' localhost/new:tag >> "$file"
+        fi
         if (( $(wc -l < "$file") > 1 )); then exit 65; fi
         rm -- "$file"
         if [[ ${PRUNE_INTERRUPT:-} == rm ]]; then kill -KILL "$PPID"; fi
@@ -220,4 +234,43 @@ reconcile_prune
 for generation in 7 8 9; do
     [[ $state/$sha/$generation -ef $state/$sha/$generation.pruned ]]
 done
+last_candidate=$(printf '%064d' 8)
+record 10 "$last_candidate"
+touch "$fixture/images/$last_candidate"
+if PRUNE_STALE_LIST_ID=$last_candidate run_prune confirm_typed_name > "$fixture/live" 2> "$fixture/error"; then
+    printf 'Live prune trusted a stale inventory for an untagged image.\n' >&2
+    exit 1
+fi
+grep -Fq 'The image prune candidates changed' "$fixture/error"
+[[ $(< "$fixture/images/$last_candidate") == localhost/new:tag ]]
+[[ ! -e $journal && ! -e $state/$sha/10.pruned ]]
+if grep -Fxq "image rm --no-prune $last_candidate" "$fixture/podman.log"; then
+    printf 'Live prune requested removal after the inventory changed.\n' >&2
+    exit 1
+fi
+
+: > "$fixture/images/$last_candidate"
+if PRUNE_RM_RACE_ID=$last_candidate run_prune confirm_typed_name > "$fixture/live" 2> "$fixture/error"; then
+    printf 'Live prune removed an untagged image that acquired a tag at removal.\n' >&2
+    exit 1
+fi
+[[ $(< "$fixture/images/$last_candidate") == localhost/new:tag ]]
+[[ ! -e $journal && ! -e $state/$sha/10.pruned ]]
+
+: > "$fixture/images/$last_candidate"
+if {
+    (export PRUNE_INTERRUPT=guard; run_prune confirm_typed_name) > "$fixture/live" 2> "$fixture/error"
+} 2> "$fixture/interrupt"; then
+    printf 'Pruning an untagged image returned success after interruption.\n' >&2
+    exit 1
+fi
+[[ -f $journal && -s $fixture/images/$last_candidate ]]
+reconcile_prune
+reconcile_prune
+[[ -f $fixture/images/$last_candidate && ! -s $fixture/images/$last_candidate ]]
+[[ ! -e $journal && ! -e $state/$sha/10.pruned ]]
+run_prune confirm_typed_name > "$fixture/live"
+[[ ! -e $fixture/images/$last_candidate && ! -e $journal ]]
+[[ $state/$sha/10 -ef $state/$sha/10.pruned ]]
+
 printf 'Image prune tests passed.\n'

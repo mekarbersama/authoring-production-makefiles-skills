@@ -31,7 +31,7 @@ contract_image_id() {
 _contract_read_generation() {
     local record=$1 sha=$2 generation=$3 ref id index tag header recipe=
     shift 3
-    local -a names=("$@") rows
+    local -a names=("$@") rows refs=() ids=()
     tag=$sha
     if ((generation > 0)); then tag+=-$generation; fi
     [[ -f $record && ! -L $record ]] || {
@@ -45,17 +45,17 @@ _contract_read_generation() {
         if [[ $recipe =~ ^[[:xdigit:]]{64}$ ]]; then header+=$'\t'$recipe; fi
     fi
     if [[ ${rows[0]-} == "$header" && ${#rows[@]} == $((${#names[@]} + 1)) ]]; then
-        contract_images=()
-        contract_image_ids=()
         for index in "${!names[@]}"; do
             IFS=$'\t' read -r ref id <<< "${rows[index + 1]}"
             if [[ $ref != "${names[index]}:$tag" || ! $id =~ ^[0-9a-f]{64}$ ]]; then
                 break
             fi
-            contract_images+=("$ref")
-            contract_image_ids+=("$id")
+            refs+=("$ref")
+            ids+=("$id")
         done
-        if [[ ${#contract_images[@]} == "${#names[@]}" ]]; then
+        if [[ ${#refs[@]} == "${#names[@]}" ]]; then
+            contract_images=("${refs[@]}")
+            contract_image_ids=("${ids[@]}")
             contract_record_recipe=$recipe
             return 0
         fi
@@ -64,10 +64,14 @@ _contract_read_generation() {
     return 1
 }
 
+_contract_valid_generation() {
+    [[ $1 =~ ^(0|[1-9][0-9]{0,17})$ ]]
+}
+
 # Read a local record without querying the image store. Callers supply the
-# configured image names in deployment order.
+# configured image names in deployment order. Publish the outputs on success.
 contract_read_generation() {
-    if [[ $# -lt 4 || ! $2 =~ ^[0-9a-f]{40}$ || ! $3 =~ ^(0|[1-9][0-9]{0,17})$ ]]; then
+    if [[ $# -lt 4 || ! $2 =~ ^[0-9a-f]{40}$ ]] || ! _contract_valid_generation "$3"; then
         printf 'Provide a full source revision, a non-negative generation, and the release image names.\n' >&2
         return 1
     fi
@@ -118,10 +122,10 @@ contract_select_generation() {
         printf 'Exact release selection requires a full COMMIT SHA.\n' >&2
         return 1
     }
-    [[ $generation =~ ^(0|[1-9][0-9]{0,17})$ && $rebuild == 0 ]] || {
+    if [[ $rebuild != 0 ]] || ! _contract_valid_generation "$generation"; then
         printf 'Use a non-negative GENERATION with REBUILD=0.\n' >&2
         return 1
-    }
+    fi
     sha=${sha,,}
     record=$state/$sha/$generation
     if contract_generation_is_pruned "$record"; then
@@ -157,7 +161,7 @@ _contract_recover_generation() {
 
     if [[ -f $pending/publishing ]]; then
         IFS=$'\t' read -r _ generation _ < "$pending/publishing" || return
-        [[ $generation =~ ^(0|[1-9][0-9]{0,17})$ ]] || return 1
+        _contract_valid_generation "$generation" || return 1
         if [[ ! $pending/publishing -ef $directory/$generation ]]; then
             if [[ -e $directory/$generation || -L $directory/$generation ]]; then
                 printf 'Conflicting generation record at %s.\n' "$directory/$generation" >&2
@@ -210,7 +214,7 @@ contract_prepare_images() {
     done
     for path in "$directory"/*; do
         generation=${path##*/}
-        [[ $generation =~ ^(0|[1-9][0-9]{0,17})$ ]] || continue
+        _contract_valid_generation "$generation" || continue
         if ((generation > latest)); then latest=$generation; fi
     done
 

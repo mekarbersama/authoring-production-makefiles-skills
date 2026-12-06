@@ -11,12 +11,12 @@ source "$contract/help.sh"
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 show_help() {
-    local width
-    contract_help_width width
+    local help_columns
+    contract_help_width help_columns
     printf 'Release\n'
-    contract_help_entry "$width" 'install' 'Register a stopped release for the selected source revision'
+    contract_help_entry "$help_columns" 'install' 'Register a stopped release for the selected source revision'
     printf '\nDevelopment\n'
-    contract_help_entry "$width" 'test' 'Run fixtures'
+    contract_help_entry "$help_columns" 'test' 'Run fixtures'
 }
 
 # Run the same fixture with stdout attached to a terminal or a pipe.

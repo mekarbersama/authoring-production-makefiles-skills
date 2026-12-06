@@ -2,14 +2,14 @@
 
 # Store the width in a caller variable so stdout remains attached to the terminal.
 contract_help_width() {
-    local -n help_width_result=$1
-    local help_size help_columns
+    local -n _contract_help_width_result=$1
+    local _contract_help_size _contract_help_rows _contract_help_columns
 
-    help_width_result=80
-    if [[ -t 1 ]] && { help_size=$(stty size 2>/dev/null); } <&1; then
-        IFS=' ' read -r _ help_columns <<< "$help_size"
-        if [[ $help_columns =~ ^[1-9][0-9]*$ ]]; then
-            help_width_result=$((help_columns < 60 ? 60 : help_columns))
+    _contract_help_width_result=80
+    if [[ -t 1 ]] && { _contract_help_size=$(stty size 2>/dev/null); } <&1; then
+        IFS=' ' read -r _contract_help_rows _contract_help_columns <<< "$_contract_help_size"
+        if [[ $_contract_help_columns =~ ^[1-9][0-9]*$ ]]; then
+            _contract_help_width_result=$((_contract_help_columns < 60 ? 60 : _contract_help_columns))
         fi
     fi
 }
