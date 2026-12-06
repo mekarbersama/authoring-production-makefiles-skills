@@ -1,4 +1,6 @@
 checkout.sh
+cmd.sh
 conformance.sh
 generations.sh
+help.sh
 systemd.sh
