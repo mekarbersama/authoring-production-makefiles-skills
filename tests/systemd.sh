@@ -30,6 +30,7 @@ systemctl() {
     shift
     case "$1" in
         daemon-reload)
+            [[ $# == 1 ]] || return 64
             if [[ -f $fixture/fail-reload ]]; then
                 rm "$fixture/fail-reload"
                 return 1
@@ -59,19 +60,23 @@ systemctl() {
             fi
             if [[ $2 == parcel.target && -L $operator_link ]]; then echo department.target; fi
             ;;
-        restart)
+        start|restart)
             [[ $# == 2 && $2 == "$entry" ]] || return 64
             touch "$fixture/active"
-            if [[ $2 == parcel.target ]]; then
+            if [[ $1 == restart && $2 == parcel.target ]]; then
                 touch "$fixture/web-restarted" "$fixture/worker-restarted" "$fixture/timer-active"
             fi
+            ;;
+        stop)
+            [[ $# == 2 && $2 == "$entry" ]] || return 64
+            rm -f -- "$fixture/active"
             ;;
         reset-failed)
             shift
             [[ "$*" == "$entry${members[*]:+ ${members[*]}}" ]] || return 64
             for unit in "$@"; do rm -f -- "$fixture/$unit.failed"; done
             ;;
-        --no-pager) [[ "$*" == "--no-pager status $entry${members[*]:+ ${members[*]}}" ]] ;;
+        --no-pager) [[ "$*" == "--no-pager status $entry" ]] ;;
         *) return 64 ;;
     esac
 }
@@ -86,6 +91,9 @@ run() (
 )
 
 run enable
+grep -Fx '# Managed by the production Makefile boot policy' "$boot"
+grep -Fx '[Install]' "$boot"
+grep -Fx 'WantedBy=default.target' "$boot"
 cp "$boot" "$fixture/policy"
 run enable
 cmp "$boot" "$fixture/policy"
@@ -113,15 +121,32 @@ printf '# operator file\n' > "$boot"
 if run enable > "$fixture/output" 2>&1; then die 'Claimed operator-owned drop-in'; fi
 grep -Fx '# operator file' "$boot"
 rm "$boot"
+run start
+[[ -f $fixture/active ]]
+run stop
+[[ ! -f $fixture/active ]]
+run restart
+[[ -f $fixture/active ]]
+run status
+run logs
+[[ $(< "$fixture/journalctl") == '--user --no-pager -n 100 --follow --unit parcel.service' ]]
 : > "$fixture/parcel.service.failed"
 run reset-failed
 [[ ! -f $fixture/parcel.service.failed && -f $fixture/unrelated.failed ]]
+run stop
+[[ ! -f $fixture/active ]]
 
 entry=parcel.target
 mechanism=native
 definition=$native_unit
-members=(parcel-web.service parcel-worker.service parcel-schedule.timer parcel-schedule.service)
-rm "$fixture/active"
+members=(
+    parcel-web.service parcel-worker.service parcel-schedule.timer
+    parcel-schedule.service parcel-release-check.service
+)
+run start
+[[ -f $fixture/active ]]
+run stop
+[[ ! -f $fixture/active ]]
 run enable
 run enable
 [[ -L $native_link && ! -f $fixture/active ]]
@@ -143,17 +168,32 @@ touch "$fixture/fail-reload"
 if run disable > "$fixture/output" 2>&1; then die 'Ignored failed reload with operator policy'; fi
 [[ $(readlink "$operator_link") == ../parcel.target && ! -e $native_link ]]
 grep -F 'systemctl --user daemon-reload' "$fixture/output"
+touch "$fixture/fail-reload"
+if run enable > "$fixture/output" 2>&1; then die 'Ignored native target enable reload failure'; fi
+[[ $(readlink "$operator_link") == ../parcel.target && ! -e $native_link && -f $fixture/active ]]
+grep -F 'systemctl --user daemon-reload' "$fixture/output"
 run enable
 touch "$fixture/fail-reload"
 if run disable > "$fixture/output" 2>&1; then die 'Ignored failed reload with both boot links'; fi
 [[ $(readlink "$operator_link") == ../parcel.target && -L $native_link ]]
 if run disable > "$fixture/output" 2>&1; then die 'Ignored operator policy after dropping default enablement'; fi
 [[ -L $operator_link && ! -e $native_link ]]
-touch "$fixture/parcel-schedule.service.failed"
 run status
+: > "$fixture/journalctl"
 run logs
-grep -F -- '--unit parcel-schedule.service' "$fixture/journalctl"
+expected_logs=(
+    --user --no-pager -n 100 --follow
+    --unit parcel.target --unit parcel-web.service --unit parcel-worker.service
+    --unit parcel-schedule.timer --unit parcel-schedule.service --unit parcel-release-check.service
+)
+[[ $(< "$fixture/journalctl") == "${expected_logs[*]}" ]]
+for unit in parcel.target "${members[@]}"; do touch "$fixture/$unit.failed"; done
 run reset-failed
-[[ ! -f $fixture/parcel-schedule.service.failed && -f $fixture/unrelated.failed ]]
+for unit in parcel.target "${members[@]}"; do
+    [[ ! -e $fixture/$unit.failed ]] || die "Failure state was not reset for $unit"
+done
+[[ -f $fixture/unrelated.failed ]]
+: > "$fixture/systemctl"
 run daemon-reload
+[[ $(< "$fixture/systemctl") == '--user daemon-reload' ]]
 echo 'Shared systemd tests passed.'
