@@ -1,6 +1,8 @@
 checkout.sh
+cmd.sh
 conformance.sh
 generations.sh
+help.sh
 image-prune.sh
 members.sh
 quadlet-settings.sh
