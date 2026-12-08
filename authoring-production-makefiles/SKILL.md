@@ -21,7 +21,7 @@ Podman 5+ with Quadlet, and a running systemd user manager with `systemctl` and
 `journalctl`. Include the application's probe client if needed. Run stack-specific
 executables in containers.
 
-Use singular `{object}-{verb}` targets for repository, image and data operations. Use
+Use singular `{object}-{verb}` targets for repository and data operations. Use
 bare verbs for top-level actions and the systemd and application entry points below.
 Match internal script subcommands to public target names. Remove retired targets and
 compatibility aliases, including `clone`, `clean`, `check-contract` and per-command
@@ -37,7 +37,6 @@ mutations so `make -n install` is side-effect-free.
 | `make build [REBUILD=1]` | Prepare a release from the selected HEAD, including a detached pin, without fetching or selecting another source revision. Before looking up images, reject tracked edits, untracked non-ignored files, in-progress Git operations and index flags that hide changes. If the application checkout is absent, direct the operator to `make repo-clone`. Prebuilding leaves the registration and runtime state unchanged. |
 | `make install [COMMIT=<full-sha>] [REBUILD=1]` | Select the source revision online as in `repo-clone`, prepare the release and register it stopped. An unpinned install after a pin selects the current tip of the configured release branch. |
 | `make install COMMIT=<full-sha> GENERATION=<n>` | Verify the exact release against its local record and image IDs, then register it stopped. Accept a non-negative build generation, including an explicit `GENERATION=0`, and require `REBUILD=0` or omission of that option. This path works offline and after `repo-clean`, without recreating the application checkout. |
-| `make image-prune [DRY_RUN=1]` | Preview or remove unused release images as described below. |
 | `make uninstall` | Remove the stopped, owned registration as described below. |
 
 Before using an existing application checkout, verify its fixed path, Git root and
@@ -55,7 +54,8 @@ Build generation 0 uses the full source SHA as its tag, even with `REBUILD=1`.
 Subsequent build generations append the same numeric suffix to every image, starting at
 `-1`. `REBUILD=1` reruns the recipe with normal Podman caching. Ordinary build and
 install reuse the latest verified build generation even if the current recipe changed.
-If the latest generation was pruned, allocate the next number.
+If any image of the latest generation is missing locally, report it and build the next
+generation. Preserve the prior record and reserve its number permanently.
 
 Allowlist build inputs, trace required assets into the final images and keep runtime
 secrets out of the build context. During online selection, materialize recorded
@@ -81,33 +81,15 @@ provenance. When adopting an older single-image deployment, record the ID of its
 existing bare-SHA tag once through the legacy adoption path.
 
 Recover interrupted image publication by removing its temporary tags and verified
-partial final tags. Treat other unrecorded tags as uncommitted and leave previously
-completed tags immutable. If a recorded image is missing or replaced without a valid
-prune marker, report the affected tag and direct the operator to select that source
-revision and run `make build REBUILD=1`. Propagate image-store errors. Report `Reused
-<tag>` or `Built <tag>` for each image.
+partial final tags. Treat other unrecorded tags as uncommitted and keep completed
+generations immutable. Report an image ID mismatch and direct the operator to select
+that source revision and run `make build REBUILD=1`. Propagate Podman image-store and
+inspection errors. Exact selection fails on missing or mismatched images and on a
+legacy `.pruned` hard-link marker. Read legacy markers in place and leave them intact.
+Report `Reused <tag>` or `Built <tag>` for each image.
 
-### Prune unused release images
-
-Show each candidate's image ID and tags and every affected `COMMIT` + `GENERATION` exact
-rollback. `DRY_RUN=1` is read-only and skips confirmation. Live pruning requires an
-interactive terminal and typed confirmation of the application name. Recheck the plan
-after confirmation and re-verify protection before each removal. Protect registered
-images even while stopped, including the entry inventory and freshly resolved effective
-image references. Also protect every image used by an existing container, including
-stopped and external containers, and every image with tags outside the generation
-records.
-
-Let the contract journal the image ID and tags before detaching them individually.
-For an untagged image, the contract journals and attaches a private temporary tag so
-that a concurrent additional tag blocks non-force removal by ID. Remove the image
-without force after the final protection check. Keep immutable
-generation records. When a release loses an image, hard-link a `.pruned` marker to its
-generation record so exact install reports that the recorded release was pruned.
-Preserve its build generation number permanently. Reconcile the separate prune journal
-under the deployment mutation lock before live prune, build or install. Restore missing
-detached tags or remove the private temporary tag if the image survived. Finish prune
-markers if the image was deleted. Preserve conflicts for operator resolution.
+Manage local images directly with `podman image rm` or `podman image prune`. A stopped
+registration whose containers were removed can lose its images to `podman image prune -a`.
 
 ## Choose the entry unit and verify releases before start
 
@@ -238,8 +220,8 @@ required state, inputs and confirmation for destructive operations.
 
 Use `make help` as the default target. List public targets and their options under
 **Release**, **Service**, **Application & Data**, **Options**, and **Development**, in
-that order. Include accepted values and defaults for `COMMIT`, `GENERATION`, `REBUILD`,
-`DRY_RUN` and `CMD`. Use the help module to align and wrap entries to stdout's terminal
+that order. Include accepted values and defaults for `COMMIT`, `GENERATION`, `REBUILD`
+and `CMD`. Use the help module to align and wrap entries to stdout's terminal
 width even if stdin is redirected. Fall back to 80 columns and use a 60-column minimum.
 
 ## Vendor and verify the contract
@@ -251,10 +233,9 @@ in the consumer.
 | Module | Integration |
 | --- | --- |
 | `checkout.sh` | Deployment locks, application checkout identity, published revision and cleanup checks. |
-| `generations.sh` | Prepare and verify images, record recipe provenance, select exact releases and mark pruned generations. |
+| `generations.sh` | Prepare and verify images, record recipe provenance and select exact releases. |
 | `systemd.sh` | Entry unit lifecycle actions, boot policy, logging and failure reset. |
 | `quadlet-settings.sh` | Resolve effective Quadlet settings, assert values and detect changes across reload. |
-| `image-prune.sh` | Plan, confirm, remove and recover unused release images. |
 | `members.sh` | List verified deployment members and registered and observed images. |
 | `help.sh` | Detect output width and format grouped help entries. |
 | `cmd.sh` | Parse raw dispatcher input into an argument array. |

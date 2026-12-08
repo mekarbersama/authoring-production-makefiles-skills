@@ -17,21 +17,21 @@ ifeq ($(fixture_fault),dry-run)
 side_effect := $(shell touch "$$fixture_host/dry-run-mutated")
 endif
 
-operations := install repo-clean image-prune members help daemon-reload enable disable start stop restart status logs reset-failed
+operations := install repo-clean members help daemon-reload enable disable start stop restart status logs reset-failed
 .PHONY: $(operations) build
 ifneq ($(filter install,$(MAKECMDGOALS)),)
 build: install
 else
 build:
-	bash operate build "" "" "$(REBUILD)" ""
+	bash operate build "" "" "$(REBUILD)"
 endif
 $(operations):
-	bash operate $@ "$(COMMIT)" "$(GENERATION)" "$(REBUILD)" "$(DRY_RUN)"
+	bash operate $@ "$(COMMIT)" "$(GENERATION)" "$(REBUILD)"
 MAKE
 
 cat > "$sandbox/operate" <<'OPERATE'
 set -euo pipefail
-for module in checkout generations image-prune quadlet-settings members systemd help; do
+for module in checkout generations quadlet-settings members systemd help; do
     source "$fixture_contract/$module.sh"
 done
 cd -- "$fixture_host"
@@ -75,9 +75,6 @@ podman() {
     case "$1 $2" in
         'image exists') [[ -f "images/${3#localhost/}" ]] ;;
         'image inspect') cat "images/${5#localhost/}" ;;
-        'images --all')
-            local file
-            for file in images/*; do printf '%s localhost/%s\n' "$(cat "$file")" "${file##*/}"; done ;;
         'tag '*) printf '%s\n' "$2" > "images/${3#localhost/}" ;;
         'untag '*) [[ $(cat "images/${3#localhost/}") == "$2" ]]; rm -- "images/${3#localhost/}" ;;
         'ps --all') ;;
@@ -91,13 +88,6 @@ build_images() {
         read -r count < builds
         echo "$((count + 1))" > builds
         printf '%064x\n' "$((count + 1))" > "images/${tag#localhost/}"
-    done
-}
-registered() {
-    local path image
-    for path in quadlets/*.container; do
-        image=$(sed -n 's/^Image=//p' "$path")
-        contract_image_id podman "$image"
     done
 }
 prepare() {
@@ -127,7 +117,6 @@ case $action in
         systemctl --user daemon-reload ;;
     build) contract_lock lock; prepare "${4:-0}" ;;
     repo-clean) contract_lock lock; rm -rf -- "$fixture_checkout" ;;
-    image-prune) contract_prune_images "$5" generations prune.journal podman parcel contract_confirm_image_prune registered "${names[@]}" ;;
     members) contract_members podman "units/$entry" quadlets/*.container units/*.timer ;;
     help)
         contract_help_width width
@@ -206,9 +195,9 @@ build
 build REBUILD=1
 install COMMIT=$contract_sha
 -j build install COMMIT=$contract_sha REBUILD=1
+build
 repo-clean
 install COMMIT=$contract_sha GENERATION=0
-image-prune DRY_RUN=1
 members
 help
 daemon-reload
@@ -225,6 +214,7 @@ stop
 clone
 clean
 check-contract
+image-prune
 EXPECTED
 diff -u -- <(LC_ALL=C sort "$sandbox/expected-make.calls") <(LC_ALL=C sort "$contract_fixture/make.calls")
 

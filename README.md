@@ -49,18 +49,19 @@ make start
 make probe
 ```
 
-For a new source revision, build generation 0 uses the full SHA. The rebuild adds `-1`.
-An ordinary install selects the source revision online and verifies and reuses its
-latest build generation. If it was pruned, install builds the next generation. An exact install selects the specified commit and build
-generation from local records, including with the Git remote offline and after `make
-repo-clean`. Check schema compatibility before rolling back to an earlier release.
+For a new source revision, build generation 0 uses the full SHA. Rebuilding appends a
+numeric suffix starting at `-1`. An ordinary install selects the source revision online.
+Ordinary build and install reuse its latest verified build generation. If any image in
+that generation is missing locally, they build the next generation and preserve the
+prior record and number. An exact install selects the specified commit and build
+generation from local records, including with the Git remote offline and after
+`make repo-clean`. Exact selection requires every recorded image to be present and
+match its recorded ID. Check schema compatibility before rolling back.
 
-Run `make image-prune DRY_RUN=1` to preview unused release images and the exact
-rollbacks that would become unavailable before confirming a live prune. Pruning protects
-registered images and images used by existing containers. Pruned build generation
-numbers remain reserved. `make repo-clean` removes the application checkout. `make
-uninstall` removes the stopped registration and reports retained images, configuration
-and persistent data.
+Manage unused local images with `podman image rm` or `podman image prune`. A stopped
+registration whose containers were removed can lose its images to `podman image prune -a`.
+`make repo-clean` removes the application checkout. `make uninstall` removes the stopped
+registration and reports retained images, configuration and persistent data.
 
 ## Vendor the contract
 

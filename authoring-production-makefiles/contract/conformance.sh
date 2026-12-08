@@ -25,7 +25,7 @@
 #
 # The observation functions must leave the fixture state unchanged.
 contract_conformance() (
-    local index action unit headings output=$contract_fixture/contract-output
+    local index action unit name headings output=$contract_fixture/contract-output
     local -a units=("$contract_entry" "${contract_members[@]}") journal_args=()
 
     cp -- "$contract_host_log" "$contract_fixture/contract-host-before" || exit
@@ -51,12 +51,17 @@ contract_conformance() (
     contract_make -j build install "COMMIT=$contract_sha" REBUILD=1 ||
         _contract_case_failure 'Parallel build and install failed.'
     _contract_expect_installed_generation 2
+    contract_make build > "$output" || _contract_case_failure 'Build after parallel build and install failed.'
+    for name in "${contract_image_names[@]}"; do
+        [[ -n $name ]] || continue
+        grep -Fxq -- "Reused $name:$contract_sha-2" "$output" ||
+            _contract_case_failure 'Parallel build and install produced an unexpected latest generation.'
+    done
     contract_make repo-clean || _contract_case_failure 'Cleanup failed.'
     [[ ! -e $contract_checkout && ! -L $contract_checkout ]] ||
         _contract_case_failure 'Cleanup left the application checkout.'
     _contract_with_offline_remote _contract_exact_install || exit
 
-    _contract_check_prune_preview "$output"
     _contract_check_members "$output" "${units[@]}"
     contract_make help > "$output" || _contract_case_failure 'Help failed.'
     headings=$(sed -nE 's/^[[:space:]]*(Release|Service|Application & Data|Options|Development):?[[:space:]]*$/\1/p' "$output") || exit
@@ -74,7 +79,7 @@ contract_conformance() (
     _contract_check_host_call reset-failed systemctl --user reset-failed "${units[@]}"
     _contract_check_host_call stop systemctl --user stop "$contract_entry"
 
-    for action in clone clean check-contract; do
+    for action in clone clean check-contract image-prune; do
         if LC_ALL=C contract_make "$action" > "$output" 2>&1; then
             _contract_case_failure "Retired Make target still exists: $action."
         fi
@@ -89,25 +94,6 @@ _contract_expect_unchanged_state() {
     contract_snapshot > "$contract_fixture/contract-after" || exit
     cmp -s -- "$contract_fixture/contract-before" "$contract_fixture/contract-after" ||
         _contract_case_failure "$action changed deployment fixture state."
-}
-
-_contract_check_prune_preview() {
-    local output=$1 name generation
-    contract_snapshot > "$contract_fixture/contract-before" || exit
-    contract_make image-prune DRY_RUN=1 > "$output" || _contract_case_failure 'Image prune preview failed.'
-    _contract_expect_unchanged_state 'Image prune preview'
-    for generation in 1 2; do
-        for name in "${contract_image_names[@]}"; do
-            [[ -n $name ]] || continue
-            grep -Fqw -- "$name:$contract_sha-$generation" "$output" ||
-                _contract_case_failure "Prune preview omitted $name:$contract_sha-$generation."
-        done
-        grep -Eq "COMMIT=$contract_sha GENERATION=$generation([[:space:]]|$)" "$output" ||
-            _contract_case_failure "Prune preview omitted the exact rollback for generation $generation."
-    done
-    if grep -Eq "COMMIT=$contract_sha GENERATION=([3-9]|[1-9][0-9]+)([[:space:]]|$)" "$output"; then
-        _contract_case_failure 'Parallel build and install produced an unexpected extra generation.'
-    fi
 }
 
 _contract_check_members() {

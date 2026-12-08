@@ -29,9 +29,6 @@ The image selected for a container by the installed **registration**. A containe
 **Observed image**:
 The image from which an existing deployment container was created, identified by its image ID.
 
-**Unused release image**:
-A recorded **release** image with no references from the installed **registration** or from any existing container. Running and stopped containers both count.
-
 **Application readiness**:
 The ability of the application's configured health or readiness endpoint to return its expected response, verified independently of service startup.
 
