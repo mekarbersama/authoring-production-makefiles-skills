@@ -207,7 +207,22 @@ selected "$sha-12" "$fixture/out"
 rm -- "$record.pruned"
 ln -T -- "$record" "$record.pruned"
 reject_exact 'was pruned and is unavailable for exact rollback' "$sha" 12 0
-rm -- "$fixture/images/parcel-php:$sha-12"
+
+mv -- "$fixture/images/parcel-php:$sha-12" "$fixture/pruned-php"
+cp -- "$fixture/images/parcel-caddy:$sha-12" "$fixture/pruned-caddy"
+printf '%064d\n' 1 > "$fixture/images/parcel-caddy:$sha-12"
+if run 0 > "$fixture/out" 2>&1; then die 'A legacy prune marker masked an image ID mismatch'; fi
+grep -Fq "Image ID mismatch for localhost/parcel-caddy:$sha-12" "$fixture/out"
+mv -- "$fixture/pruned-caddy" "$fixture/images/parcel-caddy:$sha-12"
+status=0
+store_error_ref=localhost/parcel-ssr:$sha-12 run 0 > "$fixture/out" 2>&1 || status=$?
+[[ $status == 2 ]] || die "A legacy prune marker masked image-store status 2 (got $status)"
+status=0
+inspect_error_ref=localhost/parcel-ssr:$sha-12 inspect_error_status=79 run 0 > "$fixture/out" 2>&1 || status=$?
+[[ $status == 79 ]] || die "A legacy prune marker masked image inspection status 79 (got $status)"
+[[ ! -e $state/$sha/13 && $(cat "$fixture/build-count") == "$count" ]]
+
+mv -- "$fixture/pruned-php" "$fixture/images/parcel-php:$sha-12"
 run 0 > "$fixture/out"
 selected "$sha-13" "$fixture/out"
 grep -Fq "Generation 12 for $sha was pruned." "$fixture/out"

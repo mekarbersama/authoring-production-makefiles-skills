@@ -65,7 +65,12 @@ systemctl() {
             elif [[ -L units/default.target.wants/$entry ]]; then
                 printf 'default.target\n'
             fi ;;
-        start|restart) echo active > runtime ;;
+        start|restart)
+            if [[ $1 == restart && $fixture_operation != restart && $fixture_fault == restart-leaves-failed ]]; then
+                echo failed > runtime
+            else
+                echo active > runtime
+            fi ;;
         stop) echo inactive > runtime ;;
         --no-pager) [[ "$(cat runtime)" == active ]] ;;
         reset-failed) ;;
@@ -102,7 +107,8 @@ restart_entry() {
     contract_systemd restart "$entry" native "$fixture_host/units/$entry" "${members[@]}"
 }
 
-action=$1
+fixture_operation=$1
+action=$fixture_operation
 case $action in
     install|rebuild)
         unsafe=${UNSAFE-0} restart=${RESTART-0}
@@ -122,6 +128,7 @@ case $action in
         sha=$2 generation=$3 force=${4:-0}
         if [[ $action == rebuild ]]; then
             if [[ ${5// /} ]]; then
+                if [[ $fixture_fault == rejected-option-mutates ]]; then touch images/rejected-option; fi
                 printf 'rebuild rejects supplied options: %s.\n' "$5" >&2
                 exit 1
             fi
@@ -152,7 +159,11 @@ case $action in
         mkdir -p units quadlets
         {
             for index in "${!contract_images[@]}"; do
-                printf '# Image=%s %s\n' "${contract_images[index]}" "${contract_image_ids[index]}"
+                id=${contract_image_ids[index]}
+                if [[ $action == rebuild && $fixture_fault == rebuild-wrong-pin ]]; then
+                    printf -v id '%064d' 999
+                fi
+                printf '# Image=%s %s\n' "${contract_images[index]}" "$id"
             done
             printf '[Unit]\nDescription=Parcel\n'
         } > "units/$entry"
@@ -206,6 +217,7 @@ contract_snapshot() (
     find . -type f -exec sha256sum -- {} + | LC_ALL=C sort
 )
 contract_runtime_state() { cat "$fixture_host/runtime"; }
+contract_stored_image_id() { cat -- "$fixture_host/images/${1#localhost/}"; }
 contract_boot_state() {
     if [[ -L $fixture_host/units/default.target.wants/parcel.target ]]; then
         echo enabled
@@ -327,11 +339,14 @@ expect_rejected() {
 }
 
 expect_rejected dry-run 'Dry-run install changed deployment fixture state.'
+expect_rejected rejected-option-mutates '(rejected) changed deployment fixture state.'
 expect_rejected rebuild-branch-tip 'Rebuild did not recreate the application checkout at the installed source revision.'
+expect_rejected rebuild-wrong-pin 'Pinned image ID did not match the stored image for'
 expect_rejected boot-runtime 'enable on attempt 1 changed runtime state'
 expect_rejected status-members 'status did not make the expected host call'
 expect_rejected reset-entry 'reset-failed did not make the expected host call'
 expect_rejected unsafe-by-default 'Make accepted a request that should fail: install'
 expect_rejected restart-after-failure 'GENERATION=999 RESTART=1 (rejected) changed runtime state.'
 expect_rejected restart-before-registration 'Expected restart after the registration reload: install'
+expect_rejected restart-leaves-failed 'Expected a running deployment after restart: install'
 printf 'Consumer conformance tests passed.\n'

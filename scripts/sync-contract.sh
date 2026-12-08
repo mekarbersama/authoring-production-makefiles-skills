@@ -39,22 +39,41 @@ done
 printf '%s\n' "$revision" > "$stage/PIN"
 (cd -- "$stage" && sha256sum -- PIN "${files[@]}" > SHA256SUMS)
 
-manifest="$vendor/SHA256SUMS"
-retired=()
-if [[ -f "$manifest" && ! -L "$manifest" ]]; then
-    checksum_entry='^[[:xdigit:]]{64} [ *]([a-z][a-z0-9-]*\.sh)$'
+declare -A retired=()
+record_retired_files() {
+    local line file checksum_entry='^[[:xdigit:]]{64} [ *]([a-z][a-z0-9-]*\.sh)$'
     while IFS= read -r line || [[ -n "$line" ]]; do
         if [[ "$line" =~ $checksum_entry ]]; then
             file=${BASH_REMATCH[1]}
-            if [[ ! ${seen[$file]+listed} ]]; then
-                retired+=("$file")
+            if [[ ! ${seen[$file]+listed} && ( -e $vendor/$file || -L $vendor/$file ) ]]; then
+                retired[$file]=1
             fi
         fi
-    done < "$manifest"
+    done
+}
+
+manifest_path=scripts/production-contract/SHA256SUMS
+manifest=$consumer/$manifest_path
+if [[ -f "$manifest" && ! -L "$manifest" ]]; then
+    record_retired_files < "$manifest"
 fi
 
+# An older sync could overwrite the manifest without removing retired files.
+# Look for evidence in manifest history only if an unlisted file remains.
+for path in "$vendor"/*.sh; do
+    file=${path##*/}
+    [[ $file =~ ^[a-z][a-z0-9-]*\.sh$ && ( -e $path || -L $path ) &&
+        ! ${seen[$file]+listed} && ! ${retired[$file]+retired} ]] || continue
+    record_retired_files < <(
+        git -C "$consumer" log --full-history -m --format= --text --no-renames \
+            --no-ext-diff --no-textconv --no-color --unified=0 -- "$manifest_path" 2>/dev/null |
+            sed -n 's/^[+-]//p'
+    )
+    break
+done
+
 if ((check)); then
-    for file in "${retired[@]}"; do
+    for file in "${!retired[@]}"; do
         [[ ! -e "$vendor/$file" && ! -L "$vendor/$file" ]] ||
             die "Retired contract file at $vendor/$file. Run $0 $revision with this consumer path."
     done
@@ -71,11 +90,11 @@ for file in "${files[@]}" PIN SHA256SUMS; do
     [[ ! -L "$vendor/$file" && ( ! -e "$vendor/$file" || -f "$vendor/$file" ) ]] ||
         die "Refusing to replace a non-regular file: $vendor/$file"
 done
-for file in "${retired[@]}"; do
+for file in "${!retired[@]}"; do
     [[ ! -L "$vendor/$file" && ( ! -e "$vendor/$file" || -f "$vendor/$file" ) ]] ||
         die "Refusing to remove a non-regular file: $vendor/$file"
 done
-for file in "${retired[@]}"; do
+for file in "${!retired[@]}"; do
     rm -f -- "$vendor/$file"
 done
 for file in "${files[@]}" PIN SHA256SUMS; do

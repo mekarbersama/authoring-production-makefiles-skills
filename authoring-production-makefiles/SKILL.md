@@ -304,8 +304,10 @@ holds the image inventory. Use an empty name for definitions without an applicat
 `Image=` directive. Use distinct image IDs for fixture rebuilds. Record host calls in an
 initialized `contract_host_log` using Bash `%q` for each argument and make the journal
 double return promptly. Supply read-only observations `contract_snapshot`,
-`contract_boot_state` and `contract_runtime_state`. Exclude assertion artifacts and the
-host log from the snapshot.
+`contract_boot_state`, `contract_runtime_state`, and `contract_stored_image_id REF`.
+Print the same runtime state after a successful start or restart. Resolve complete
+image references against the fixture image store and print their IDs. Exclude
+assertion artifacts and the host log from the snapshot.
 
 Use disposable consumer suites to cover app-specific probe and dispatcher behavior,
 effective settings drift, config redaction, interrupted registration and image

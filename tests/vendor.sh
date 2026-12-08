@@ -99,6 +99,10 @@ expect_failure "Refusing to remove a non-regular file: $vendor/$retired" "$new_r
 rm -- "$vendor/$retired"
 mv -- "$fixture/old-module" "$vendor/$retired"
 bash "$sync_contract" --check "$revision" "$consumer"
+git -C "$consumer" init -q
+git -C "$consumer" add .
+git -C "$consumer" -c user.name=Fixture -c user.email=fixture@example.test commit -qm 'Vendor the original contract'
+cp -- "$vendor/$retired" "$fixture/leftover-module"
 
 bash "$sync_contract" "$new_revision" "$consumer"
 if [[ -e "$vendor/$retired" ]]; then
@@ -108,6 +112,34 @@ fi
 [[ $(< "$vendor/app-adapter.sh") == 'local contract adapter' ]]
 (cd -- "$vendor" && sha256sum --check --strict SHA256SUMS)
 bash "$sync_contract" --check "$new_revision" "$consumer"
+
+# An older sync could update PIN and SHA256SUMS without removing the retired module.
+cp -- "$fixture/leftover-module" "$vendor/$retired"
+git -C "$consumer" add .
+git -C "$consumer" -c user.name=Fixture -c user.email=fixture@example.test commit -qm 'Update contract without deleting obsolete files'
+expect_failure "Retired contract file at $vendor/$retired" --check "$new_revision" "$consumer"
+cmp -- "$fixture/leftover-module" "$vendor/$retired"
+rm -- "$vendor/$retired"
+ln -s -- "$fixture/missing-module" "$vendor/$retired"
+expect_failure "Refusing to remove a non-regular file: $vendor/$retired" "$new_revision" "$consumer"
+[[ -L "$vendor/$retired" ]]
+rm -- "$vendor/$retired"
+cp -- "$fixture/leftover-module" "$vendor/$retired"
+bash "$sync_contract" "$new_revision" "$consumer"
+[[ ! -e $vendor/$retired && $(< "$vendor/app-adapter.sh") == 'local contract adapter' ]]
+bash "$sync_contract" --check "$new_revision" "$consumer"
+
+local_consumer="$fixture/local-only consumer"
+local_vendor=$local_consumer/scripts/production-contract
+mkdir -p -- "$local_vendor"
+printf 'same name, local content\n' > "$local_vendor/$retired"
+git -C "$local_consumer" init -q
+bash "$sync_contract" "$new_revision" "$local_consumer"
+git -C "$local_consumer" add .
+git -C "$local_consumer" -c user.name=Fixture -c user.email=fixture@example.test commit -qm 'Vendor the newer contract'
+bash "$sync_contract" --check "$new_revision" "$local_consumer"
+bash "$sync_contract" "$new_revision" "$local_consumer"
+[[ $(< "$local_vendor/$retired") == 'same name, local content' ]]
 
 printf '%s\n' "$revision" > "$vendor/PIN"
 expect_failure "Contract drift at $vendor/PIN" --check "$new_revision" "$consumer"

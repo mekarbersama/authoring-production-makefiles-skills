@@ -4,8 +4,8 @@ Deployment Makefiles previously mixed `{verb}-{object}` targets, bare verbs on s
 
 Public Make targets follow three patterns:
 
-- **`{object}-{verb}` with singular object prefixes** for operations scoped to a narrow sub-object: `repo-clone`, `repo-clean`, `image-prune`, and optional data commands such as `db-restore`, `db-clean`, `storage-restore`, `storage-clean`.
-- **Bare `{verb}`** for top-level operations without a narrow sub-object: `build`, `install`, `uninstall`, `probe`, `test`, and `help`.
+- **`{object}-{verb}` with singular object prefixes** for operations scoped to a narrow sub-object. Examples include `repo-clone`, `repo-clean`, and optional data commands such as `db-restore`, `db-clean`, `storage-restore`, and `storage-clean`.
+- **Bare `{verb}`** for top-level operations without a narrow sub-object. Examples include `build`, `install`, `rebuild`, `uninstall`, `probe`, `test`, and `help`.
 - **`systemctl` proxies and single-word entry points**: `start`, `stop`, `restart`, `status`, `enable`, `disable`, `daemon-reload`, `reset-failed`, `logs`, `config`, `members`, plus a single application command dispatcher per stack (`artisan`, `vapor`, or `app` accepting `[CMD="..."]`).
 
 Retired target names are removed without compatibility aliases, and internal script subcommands mirror the public target names 1:1.
