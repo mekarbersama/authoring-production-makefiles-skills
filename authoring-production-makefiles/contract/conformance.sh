@@ -22,11 +22,14 @@
 #   state. Include path existence and file contents or hashes. Exclude the
 #   host log and conformance artifacts.
 # - contract_boot_state prints enabled or disabled for startup at boot.
-# - contract_runtime_state prints the runtime state of the managed units.
+# - contract_runtime_state prints a stable projection of the managed units'
+#   runtime state so the same running state compares equal after start or restart.
+# - contract_stored_image_id REF prints the local image ID for a complete image
+#   reference, with or without the sha256: prefix, and fails when it is absent.
 #
 # The observation functions must leave the fixture state unchanged.
 contract_conformance() (
-    local index action unit name headings output=$contract_fixture/contract-output
+    local index action unit name headings active stopped output=$contract_fixture/contract-output
     local -a units=("$contract_entry" "${contract_members[@]}") journal_args=()
 
     cp -- "$contract_host_log" "$contract_fixture/contract-host-before" || exit
@@ -84,7 +87,10 @@ contract_conformance() (
 
     _contract_check_host_call daemon-reload systemctl --user daemon-reload
     _contract_check_boot_policy enable enabled
+    stopped=$(contract_runtime_state) || exit
     _contract_check_host_call start systemctl --user start "$contract_entry"
+    active=$(contract_runtime_state) || exit
+    [[ $active != "$stopped" ]] || _contract_case_failure 'Start did not change the stopped runtime state.'
     _contract_check_boot_policy disable disabled
     _contract_check_host_call restart systemctl --user restart "$contract_entry"
     _contract_check_host_call status systemctl --user status "$contract_entry"
@@ -94,7 +100,7 @@ contract_conformance() (
     _contract_check_live_registration
     _contract_check_host_call stop systemctl --user stop "$contract_entry"
     _contract_check_unsafe_options
-    _contract_check_restart_options
+    _contract_check_restart_options "$active"
 
     for action in clone clean check-contract image-prune; do
         if LC_ALL=C contract_make "$action" > "$output" 2>&1; then
@@ -123,10 +129,16 @@ _contract_expect_rejected() {
     _contract_expect_unchanged_runtime "$before" "$runtime" "$* (rejected)"
 }
 
+_contract_expect_rejected_option() {
+    contract_snapshot > "$contract_fixture/contract-before" || exit
+    _contract_expect_rejected "$@"
+    _contract_expect_unchanged_state "$* (rejected)"
+}
+
 _contract_check_rebuild() {
     local old_ids new_ids option before runtime
     for option in "COMMIT=$contract_sha" GENERATION=0 REBUILD=0 COMMIT= GENERATION= REBUILD=; do
-        _contract_expect_rejected rebuild "$option"
+        _contract_expect_rejected_option rebuild "$option"
     done
     _contract_with_offline_remote _contract_expect_rejected rebuild RESTART=1 || exit
     _contract_expect_original_registration 'Rejected rebuild'
@@ -171,38 +183,37 @@ _contract_check_live_registration() {
 _contract_check_unsafe_options() {
     local option
     for option in UNSAFE=2 UNSAFE=; do
-        _contract_expect_rejected install "COMMIT=$contract_sha" GENERATION=0 "$option"
-        _contract_expect_rejected rebuild "$option"
+        _contract_expect_rejected_option install "COMMIT=$contract_sha" GENERATION=0 "$option"
+        _contract_expect_rejected_option rebuild "$option"
     done
-    _contract_expect_rejected uninstall UNSAFE=1
+    _contract_expect_rejected_option uninstall UNSAFE=1
 }
 
 _contract_check_restart_options() {
-    local option stopped
+    local active=$1 option
     local -a install_args=(install "COMMIT=$contract_sha" GENERATION=0)
     for option in RESTART=2 RESTART=; do
-        _contract_expect_rejected "${install_args[@]}" "$option"
-        _contract_expect_rejected rebuild "$option"
+        _contract_expect_rejected_option "${install_args[@]}" "$option"
+        _contract_expect_rejected_option rebuild "$option"
     done
-    _contract_expect_rejected uninstall RESTART=1
+    _contract_expect_rejected_option uninstall RESTART=1
     _contract_expect_rejected install "COMMIT=$contract_sha" GENERATION=999 RESTART=1
 
-    stopped=$(contract_runtime_state) || exit
-    _contract_expect_restart "$stopped" "${install_args[@]}" RESTART=1
+    _contract_expect_restart "$active" "${install_args[@]}" RESTART=1
     _contract_expect_installed_generation 0
-    _contract_expect_restart "$stopped" "${install_args[@]}" UNSAFE=1 RESTART=1
+    _contract_expect_restart "$active" "${install_args[@]}" UNSAFE=1 RESTART=1
     _contract_expect_installed_generation 0
     _contract_check_host_call stop systemctl --user stop "$contract_entry"
 
-    _contract_expect_restart "$stopped" rebuild RESTART=1
+    _contract_expect_restart "$active" rebuild RESTART=1
     _contract_expect_installed_generation 5
-    _contract_expect_restart "$stopped" rebuild UNSAFE=1 RESTART=1
+    _contract_expect_restart "$active" rebuild UNSAFE=1 RESTART=1
     _contract_expect_installed_generation 6
     _contract_check_host_call stop systemctl --user stop "$contract_entry"
 }
 
 _contract_expect_restart() {
-    local stopped=$1 before expected current
+    local active=$1 before expected current
     local -a registration_calls
     shift
     before=$(wc -l < "$contract_host_log") || exit
@@ -216,7 +227,7 @@ _contract_expect_restart() {
         _contract_case_failure "Expected restart after the registration reload: $*."
     fi
     current=$(contract_runtime_state) || exit
-    [[ $current != "$stopped" ]] ||
+    [[ $current == "$active" ]] ||
         _contract_case_failure "Expected a running deployment after restart: $*."
 }
 
@@ -235,7 +246,7 @@ _contract_expect_unchanged_runtime() {
 }
 
 _contract_registered_ids() {
-    local generation=$1 tag=$contract_sha name image id
+    local generation=$1 tag=$contract_sha name image id stored_id
     local -A checked=()
     if ((generation > 0)); then tag+=-$generation; fi
     for name in "${contract_image_names[@]}"; do
@@ -246,6 +257,10 @@ _contract_registered_ids() {
             "${contract_definitions[@]}") || exit
         [[ $id =~ ^[0-9a-f]{64}$ ]] ||
             _contract_case_failure "Expected one pinned image ID for $image."
+        stored_id=$(contract_stored_image_id "$image") ||
+            _contract_case_failure "Could not inspect the stored image ID for $image."
+        [[ ${stored_id#sha256:} == "$id" ]] ||
+            _contract_case_failure "Pinned image ID did not match the stored image for $image."
         printf '%s\n' "$id"
     done
 }

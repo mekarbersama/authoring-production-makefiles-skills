@@ -227,16 +227,15 @@ contract_prepare_images() {
     fi
     if ((latest >= 0 && rebuild == 0)); then
         path=$directory/$latest
+        _contract_read_generation "$path" "$sha" "$latest" "${names[@]}" || return
+        _contract_verify_generation "$pod" missing || return
         if contract_generation_is_pruned "$path"; then
             printf 'Generation %s for %s was pruned. Building a new generation.\n' "$latest" "$sha"
-        else
-            _contract_read_generation "$path" "$sha" "$latest" "${names[@]}" || return
-            _contract_verify_generation "$pod" missing || return
-            if ((missing == 0)); then
-                printf 'Reused %s\n' "${contract_images[@]}"
-                return
-            fi
+        elif ((missing)); then
             printf 'Generation %s for %s is missing local images. Building a new generation.\n' "$latest" "$sha"
+        else
+            printf 'Reused %s\n' "${contract_images[@]}"
+            return
         fi
     fi
 
