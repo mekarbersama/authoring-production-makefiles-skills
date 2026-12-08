@@ -22,11 +22,11 @@ fake_pod() {
     local ref path
     case "$1 $2" in
         'image exists')
-            [[ ! -e $fixture/store-error ]] || return 125
+            [[ $3 != "${store_error_ref:-}" ]] || return 2
             [[ -f $fixture/images/${3#localhost/} ]]
             ;;
         'image inspect')
-            [[ ! -e $fixture/inspect-error ]] || return 1
+            [[ $5 != "${inspect_error_ref:-}" ]] || return "${inspect_error_status:-1}"
             cat "$fixture/images/${5#localhost/}"
             ;;
         'tag '*)
@@ -136,24 +136,38 @@ grep -F "localhost/parcel-caddy:$sha-10" "$fixture/out"
 grep -F 'make build REBUILD=1' "$fixture/out"
 run 1 > "$fixture/out"
 selected "$sha-11" "$fixture/out"
-rm "$fixture/images/parcel-ssr:$sha-11"
-if run 0 > "$fixture/out" 2>&1; then die 'Accepted a missing image'; fi
-grep -F "localhost/parcel-ssr:$sha-11" "$fixture/out"
-touch "$fixture/store-error"
+cp -- "$state/$sha/11" "$fixture/generation-11"
+rm "$fixture/images/parcel-php:$sha-11"
+count=$(cat "$fixture/build-count")
+cp -- "$fixture/images/parcel-caddy:$sha-11" "$fixture/image-11"
+printf '%064d\n' 1 > "$fixture/images/parcel-caddy:$sha-11"
+if run 0 > "$fixture/out" 2>&1; then die 'A missing image masked an image ID mismatch'; fi
+grep -Fq "Image ID mismatch for localhost/parcel-caddy:$sha-11" "$fixture/out"
+grep -Fq 'make build REBUILD=1' "$fixture/out"
+mv -- "$fixture/image-11" "$fixture/images/parcel-caddy:$sha-11"
+
 status=0
-run 0 > "$fixture/out" 2>&1 || status=$?
-[[ $status == 125 ]] || die "Image-store status was $status, expected 125"
-rm "$fixture/store-error"
-touch "$fixture/inspect-error"
-status=0
-run 1 > "$fixture/out" 2>&1 || status=$?
-[[ $status == 125 ]] || die "Image inspection status was $status, expected 125"
-rm "$fixture/inspect-error"
+store_error_ref=localhost/parcel-ssr:$sha-11 run 0 > "$fixture/out" 2>&1 || status=$?
+[[ $status == 2 ]] || die "Image-store status was $status, expected 2"
+grep -Fq "Could not check for local image localhost/parcel-ssr:$sha-11" "$fixture/out"
+
+for inspect_error_status in 1 79; do
+    expected=$inspect_error_status
+    if ((expected == 1)); then expected=125; fi
+    status=0
+    inspect_error_ref=localhost/parcel-ssr:$sha-11 run 0 > "$fixture/out" 2>&1 || status=$?
+    [[ $status == "$expected" ]] || die "Image inspection status was $status, expected $expected"
+    grep -Fq "Could not read the ID of local image localhost/parcel-ssr:$sha-11" "$fixture/out"
+done
+[[ ! -e $state/$sha/12 && $(cat "$fixture/build-count") == "$count" ]]
 
 recipe=ab818d8d82195569ebc7ff457c1b79a850afbac61702eb909d94f817d5db8049
 changed_recipe=0877FDD752338E41BF3AEE50E06E866746C81BEE6374481E9128659509A4ED9B
-contract_recipe_revision=$recipe run 1 > "$fixture/out"
+contract_recipe_revision=$recipe run 0 > "$fixture/out"
 selected "$sha-12" "$fixture/out"
+grep -Fq "Generation 11 for $sha is missing local images." "$fixture/out"
+cmp -- "$fixture/generation-11" "$state/$sha/11"
+[[ ! -e $state/$sha/11.pruned && ! -e $fixture/images/parcel-php:$sha-11 ]]
 head -n 1 "$state/$sha/12" > "$fixture/header"
 diff -u <(printf '%s\t12\t%s\n' "$sha" "$recipe") "$fixture/header"
 grep -Fxq "recipe=$recipe" "$fixture/out"
@@ -175,28 +189,28 @@ reject_exact 'non-negative GENERATION' "$sha" -1 0
 reject_exact 'non-negative GENERATION' "$sha" 012 0
 reject_exact 'REBUILD=0' "$sha" 12 1
 reject_exact 'Expected a local generation record' "$sha" 99 0
-reject_exact 'make build REBUILD=1' "$sha" 10 0
-reject_exact 'make build REBUILD=1' "$sha" 11 0
+reject_exact "Image ID mismatch for localhost/parcel-caddy:$sha-10" "$sha" 10 0
+reject_exact "Missing local image localhost/parcel-php:$sha-11" "$sha" 11 0
 [[ ! -e $fixture/git-called && $(cat "$fixture/build-count") == "$count" ]]
 
 record=$state/$sha/12
 cp -- "$record" "$fixture/prior-record"
 cp -- "$record" "$record.pruned"
-if contract_generation_is_pruned "$record"; then die 'Accepted a copied marker'; fi
-if contract_mark_generation_pruned "$record" 2> "$fixture/out"; then die 'Replaced a copied marker'; fi
+run_exact "$sha" 12 0 > "$fixture/out"
+selected "$sha-12" "$fixture/out"
 cmp -- "$record" "$record.pruned"
+[[ ! $record -ef $record.pruned ]]
 rm -- "$record.pruned"
 ln -s -- "$record" "$record.pruned"
 run_exact "$sha" 12 0 > "$fixture/out"
 selected "$sha-12" "$fixture/out"
 rm -- "$record.pruned"
-contract_mark_generation_pruned "$record"
-contract_mark_generation_pruned "$record"
-contract_generation_is_pruned "$record"
+ln -T -- "$record" "$record.pruned"
 reject_exact 'was pruned and is unavailable for exact rollback' "$sha" 12 0
 rm -- "$fixture/images/parcel-php:$sha-12"
 run 0 > "$fixture/out"
 selected "$sha-13" "$fixture/out"
+grep -Fq "Generation 12 for $sha was pruned." "$fixture/out"
 grep -Fxq 'recipe=' "$fixture/out"
 cmp -- "$fixture/prior-record" "$record"
 [[ $record -ef $record.pruned ]]

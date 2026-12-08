@@ -78,8 +78,10 @@ contract_read_generation() {
     _contract_read_generation "$@"
 }
 
+# When a caller supplies a missing flag, keep checking the other images for
+# hard errors and set the flag if any image was absent.
 _contract_verify_generation() {
-    local pod=$1 ref actual index status
+    local pod=$1 missing_flag=${2:-} ref actual index status
     for index in "${!contract_images[@]}"; do
         ref=${contract_images[index]}
         if actual=$(contract_image_id "$pod" "$ref"); then
@@ -89,6 +91,10 @@ _contract_verify_generation() {
         else
             status=$?
             if ((status == 1)); then
+                if [[ -n $missing_flag ]]; then
+                    printf -v "$missing_flag" '%s' 1
+                    continue
+                fi
                 printf 'Missing local image %s. Run make build REBUILD=1 with the selected checkout.\n' "$ref" >&2
             fi
             return "$status"
@@ -99,18 +105,6 @@ _contract_verify_generation() {
 contract_generation_is_pruned() {
     local record=$1
     [[ -f $record && ! -L $record && ! -L $record.pruned && $record -ef $record.pruned ]]
-}
-
-# After image removal, bind the marker to the immutable record. Retrying a
-# completed marker is safe and a foreign file at the marker path is preserved.
-contract_mark_generation_pruned() {
-    local record=$1
-    if contract_generation_is_pruned "$record"; then return 0; fi
-    [[ -f $record && ! -L $record ]] || {
-        printf 'Expected a local generation record at %s.\n' "$record" >&2
-        return 1
-    }
-    ln -T -- "$record" "$record.pruned"
 }
 
 # Select the exact locally recorded release. The caller holds the deployment
@@ -189,7 +183,7 @@ contract_prepare_images() {
     shift 6
     local -a names=("$@") refs=() temporary=() ids=()
     local directory="$state/$sha" name path pending generation index ref id status
-    local latest=-1 tag recipe=${contract_recipe_revision:-}
+    local latest=-1 missing=0 tag recipe=${contract_recipe_revision:-}
     local -A seen=()
     [[ $sha =~ ^[0-9a-f]{40}$ && ( $rebuild == 0 || $rebuild == 1 ) && ${#names[@]} -gt 0 ]] || {
         printf 'Select a full commit SHA and use REBUILD=0 or REBUILD=1.\n' >&2
@@ -237,9 +231,12 @@ contract_prepare_images() {
             printf 'Generation %s for %s was pruned. Building a new generation.\n' "$latest" "$sha"
         else
             _contract_read_generation "$path" "$sha" "$latest" "${names[@]}" || return
-            _contract_verify_generation "$pod" || return
-            printf 'Reused %s\n' "${contract_images[@]}"
-            return
+            _contract_verify_generation "$pod" missing || return
+            if ((missing == 0)); then
+                printf 'Reused %s\n' "${contract_images[@]}"
+                return
+            fi
+            printf 'Generation %s for %s is missing local images. Building a new generation.\n' "$latest" "$sha"
         fi
     fi
 
