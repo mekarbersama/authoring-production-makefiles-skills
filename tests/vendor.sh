@@ -16,6 +16,10 @@ mapfile -t files < "$canonical/$prefix/files"
 for file in "${files[@]}"; do
     cp -- "$root/$prefix/$file" "$canonical/$prefix/$file"
 done
+retired=fixture-retired.sh
+printf '%s\n' "$retired" >> "$canonical/$prefix/files"
+printf '# Previously shared module\n' > "$canonical/$prefix/$retired"
+files+=("$retired")
 printf 'not shared\n' > "$canonical/$prefix/fixture-unlisted.sh"
 printf 'local app helper\n' > "$consumer/scripts/app.sh"
 printf 'local contract adapter\n' > "$vendor/app-adapter.sh"
@@ -29,7 +33,10 @@ revision=$(git -C "$canonical" rev-parse HEAD)
 
 changed=${files[0]}
 printf '\n# Newer commit\n' >> "$canonical/$prefix/$changed"
+sed -i '$d' "$canonical/$prefix/files"
+git -C "$canonical" rm -q -- "$prefix/$retired"
 git -C "$canonical" -c user.name=Fixture -c user.email=fixture@example.test commit -qam 'Newer revision'
+new_revision=$(git -C "$canonical" rev-parse HEAD)
 printf '\n# Working tree changes\n' >> "$canonical/$prefix/$changed"
 
 bash "$sync_contract" "$revision" "$consumer"
@@ -63,5 +70,49 @@ bash "$sync_contract" "$revision" "$consumer"
 bash "$sync_contract" --check "$revision" "$consumer"
 [[ $(< "$consumer/scripts/app.sh") == 'local app helper' ]]
 [[ $(< "$vendor/app-adapter.sh") == 'local contract adapter' ]]
+
+expect_failure() {
+    local expected=$1 output
+    shift
+    if output=$(bash "$sync_contract" "$@" 2>&1); then
+        printf 'Expected sync to fail with: %s\n' "$expected" >&2
+        exit 1
+    fi
+    if [[ "$output" != *"$expected"* ]]; then
+        printf 'Expected sync to report %s, got:\n%s\n' "$expected" "$output" >&2
+        exit 1
+    fi
+}
+
+expect_failure "Retired contract file at $vendor/$retired" --check "$new_revision" "$consumer"
+[[ -f "$vendor/$retired" ]]
+[[ $(< "$vendor/app-adapter.sh") == 'local contract adapter' ]]
+
+mv -- "$vendor/$retired" "$fixture/old-module"
+ln -s -- "$fixture/missing-module" "$vendor/$retired"
+expect_failure "Refusing to remove a non-regular file: $vendor/$retired" "$new_revision" "$consumer"
+[[ -L "$vendor/$retired" ]]
+rm -- "$vendor/$retired"
+mkfifo -- "$vendor/$retired"
+expect_failure "Refusing to remove a non-regular file: $vendor/$retired" "$new_revision" "$consumer"
+[[ -p "$vendor/$retired" ]]
+rm -- "$vendor/$retired"
+mv -- "$fixture/old-module" "$vendor/$retired"
+bash "$sync_contract" --check "$revision" "$consumer"
+
+bash "$sync_contract" "$new_revision" "$consumer"
+if [[ -e "$vendor/$retired" ]]; then
+    echo 'Sync left a retired contract module in the consumer' >&2
+    exit 1
+fi
+[[ $(< "$vendor/app-adapter.sh") == 'local contract adapter' ]]
+(cd -- "$vendor" && sha256sum --check --strict SHA256SUMS)
+bash "$sync_contract" --check "$new_revision" "$consumer"
+
+printf '%s\n' "$revision" > "$vendor/PIN"
+expect_failure "Contract drift at $vendor/PIN" --check "$new_revision" "$consumer"
+printf '%s\n' "$new_revision" > "$vendor/PIN"
+printf '\n' >> "$vendor/SHA256SUMS"
+expect_failure "Contract drift at $vendor/SHA256SUMS" --check "$new_revision" "$consumer"
 
 echo 'Vendoring tests passed.'
